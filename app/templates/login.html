@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login Admin - AI RAG RSMS</title>
+    <link rel="stylesheet" href="/static/css/admin.css">
+</head>
+<body class="login-body">
+    <main class="login-card">
+        <div class="brand">
+            <div class="brand-mark">AI</div>
+            <div>
+                <h1>AI RAG RSMS</h1>
+                <p>Portal Admin Knowledge Base</p>
+            </div>
+        </div>
+
+        {% if error %}
+        <div class="alert alert-error">{{ error }}</div>
+        {% endif %}
+
+        <form method="post" action="/admin/login" class="stack">
+            <label>
+                Username
+                <input type="text" name="username" autocomplete="username" required autofocus>
+            </label>
+            <label>
+                Password
+                <input type="password" name="password" autocomplete="current-password" required>
+            </label>
+            <button type="submit" class="btn btn-primary">Masuk</button>
+        </form>
+
+        <p class="muted small">Akses khusus administrator Knowledge Base.</p>
+    </main>
+</body>
+</html>

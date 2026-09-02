@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Knowledge Base - AI RAG RSMS</title>
+    <link rel="stylesheet" href="/static/css/admin.css">
+</head>
+<body>
+    <div class="app-shell">
+        <aside class="sidebar">
+            <div class="brand sidebar-brand">
+                <div class="brand-mark">AI</div>
+                <div>
+                    <strong>AI RAG RSMS</strong>
+                    <small>Knowledge Base</small>
+                </div>
+            </div>
+
+            <nav class="nav">
+                <button class="nav-item active" data-view="dashboard">Dashboard</button>
+                <button class="nav-item" data-view="documents">Dokumen</button>
+                <button class="nav-item" data-view="add-text">Tambah Teks</button>
+                <button class="nav-item" data-view="upload-pdf">Upload PDF</button>
+                <button class="nav-item" data-view="categories">Kategori</button>
+                <button class="nav-item" data-view="sources">Sumber</button>
+                <button class="nav-item" data-view="ingestions">Status Ingestion</button>
+            </nav>
+
+            <form method="post" action="/admin/logout" class="logout-form">
+                <div class="muted small">Login: {{ admin_username }}</div>
+                <button class="btn btn-secondary full-width" type="submit">Keluar</button>
+            </form>
+        </aside>
+
+        <main class="content">
+            <header class="topbar">
+                <div>
+                    <h1 id="page-title">Dashboard</h1>
+                    <p id="page-subtitle">Ringkasan Knowledge Base AI RAG RSMS.</p>
+                </div>
+                <button id="refresh-current" class="btn btn-secondary">Refresh</button>
+            </header>
+
+            <div id="alert-container"></div>
+
+            <section id="view-dashboard" class="view active">
+                <div id="dashboard-cards" class="cards"></div>
+            </section>
+
+            <section id="view-documents" class="view">
+                <div class="panel">
+                    <div class="toolbar">
+                        <input id="document-search" type="search" placeholder="Cari judul atau isi dokumen...">
+                        <select id="document-category-filter">
+                            <option value="">Semua kategori</option>
+                        </select>
+                        <select id="document-active-filter">
+                            <option value="">Semua status</option>
+                            <option value="true">Aktif</option>
+                            <option value="false">Nonaktif</option>
+                        </select>
+                        <button id="document-filter-button" class="btn btn-primary">Cari</button>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Judul</th>
+                                <th>Kategori</th>
+                                <th>Sumber</th>
+                                <th>Chunk</th>
+                                <th>Status</th>
+                                <th>Dibuat</th>
+                                <th>Aksi</th>
+                            </tr>
+                            </thead>
+                            <tbody id="documents-table"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <dialog id="document-dialog">
+                    <div class="dialog-header">
+                        <h3 id="document-detail-title">Detail Dokumen</h3>
+                        <button class="icon-button" onclick="document.getElementById('document-dialog').close()">×</button>
+                    </div>
+                    <pre id="document-detail-content" class="document-content"></pre>
+                </dialog>
+            </section>
+
+            <section id="view-add-text" class="view">
+                <div class="panel narrow">
+                    <h2>Tambah Knowledge via Teks</h2>
+                    <form id="text-form" class="stack">
+                        <label>
+                            Kategori
+                            <select id="text-category" required></select>
+                        </label>
+                        <label>
+                            Judul
+                            <input id="text-title" maxlength="255" required>
+                        </label>
+                        <label>
+                            Isi Knowledge
+                            <textarea id="text-content" rows="14" required></textarea>
+                        </label>
+                        <button class="btn btn-primary" type="submit">Simpan Knowledge</button>
+                    </form>
+                </div>
+            </section>
+
+            <section id="view-upload-pdf" class="view">
+                <div class="panel narrow">
+                    <h2>Upload PDF</h2>
+                    <p class="muted">Maksimal 10 MB. PDF scan tanpa text layer belum diproses OCR pada Fase 3.</p>
+                    <form id="pdf-form" class="stack">
+                        <label>
+                            Kategori
+                            <select id="pdf-category" required></select>
+                        </label>
+                        <label>
+                            Judul
+                            <input id="pdf-title" maxlength="255" required>
+                        </label>
+                        <label>
+                            File PDF
+                            <input id="pdf-file" type="file" accept=".pdf,application/pdf" required>
+                        </label>
+                        <button class="btn btn-primary" type="submit">Upload PDF</button>
+                    </form>
+                </div>
+            </section>
+
+            <section id="view-categories" class="view">
+                <div class="grid-two">
+                    <div class="panel">
+                        <h2>Daftar Kategori</h2>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Nama</th>
+                                    <th>Kode</th>
+                                    <th>Urutan</th>
+                                    <th>Status</th>
+                                    <th>Aksi</th>
+                                </tr>
+                                </thead>
+                                <tbody id="categories-table"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="panel">
+                        <h2>Tambah Kategori</h2>
+                        <form id="category-form" class="stack">
+                            <label>Nama <input id="category-name" required></label>
+                            <label>Kode <input id="category-code" placeholder="CONTOH_KODE" required></label>
+                            <label>Deskripsi <textarea id="category-description" rows="4"></textarea></label>
+                            <label>Urutan <input id="category-order" type="number" value="0"></label>
+                            <button class="btn btn-primary" type="submit">Tambah Kategori</button>
+                        </form>
+                    </div>
+                </div>
+            </section>
+
+            <section id="view-sources" class="view">
+                <div class="grid-two">
+                    <div class="panel">
+                        <h2>Daftar Sumber</h2>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Nama</th>
+                                    <th>Tipe</th>
+                                    <th>Sync</th>
+                                    <th>Status</th>
+                                    <th>Aksi</th>
+                                </tr>
+                                </thead>
+                                <tbody id="sources-table"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="panel">
+                        <h2>Tambah Sumber</h2>
+                        <form id="source-form" class="stack">
+                            <label>Nama <input id="source-name" required></label>
+                            <label>
+                                Tipe
+                                <select id="source-type" required>
+                                    <option>MANUAL</option>
+                                    <option>PDF</option>
+                                    <option>WEBSITE</option>
+                                    <option>DATABASE</option>
+                                    <option>WA_PREDEFINED</option>
+                                </select>
+                            </label>
+                            <label>Lokasi / URL <input id="source-location"></label>
+                            <label>Deskripsi <textarea id="source-description" rows="3"></textarea></label>
+                            <label>
+                                Mode Sync
+                                <select id="source-sync">
+                                    <option value="">-</option>
+                                    <option>MANUAL</option>
+                                    <option>ON_DEMAND</option>
+                                    <option>SCHEDULED</option>
+                                </select>
+                            </label>
+                            <button class="btn btn-primary" type="submit">Tambah Sumber</button>
+                        </form>
+                    </div>
+                </div>
+            </section>
+
+            <section id="view-ingestions" class="view">
+                <div class="panel">
+                    <h2>Status Ingestion</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Dokumen</th>
+                                <th>Tipe</th>
+                                <th>Status</th>
+                                <th>Progress</th>
+                                <th>Dibuat</th>
+                                <th>Error</th>
+                            </tr>
+                            </thead>
+                            <tbody id="ingestions-table"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/static/js/admin.js"></script>
+</body>
+</html>
