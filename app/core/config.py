@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     upload_dir: str = "storage/uploads"
     max_upload_mb: int = 10
 
-    # AI Gateway
+    # AI Gateway / Router / Chat
     router_base_url: str
     router_api_key: str
     router_model: str = "SmartDev"
@@ -38,9 +38,16 @@ class Settings(BaseSettings):
     rag_top_k: int = 5
     rag_max_cosine_distance: float = 0.35
 
-    # Chat Completion
+    # SmartDev Chat
     chat_temperature: float = 0.2
     chat_max_tokens: int = 500
+
+    # Fase 9 — Guardrail, rate limit, dan audit
+    chat_rate_limit_requests: int = 20
+    chat_rate_limit_window_seconds: int = 60
+    chat_max_message_length: int = 2000
+    chat_audit_enabled: bool = True
+    chat_ip_hash_salt: str
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -52,9 +59,11 @@ class Settings(BaseSettings):
     @property
     def upload_path(self) -> Path:
         path = Path(self.upload_dir)
+
         if not path.is_absolute():
             project_root = Path(__file__).resolve().parents[2]
             path = project_root / path
+
         path.mkdir(parents=True, exist_ok=True)
         return path
 
