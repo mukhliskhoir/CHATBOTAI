@@ -1,0 +1,53 @@
+﻿<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Asisten Informasi RSMS</title>
+    <link rel="stylesheet" href="/static/css/chat.css">
+</head>
+<body>
+    <main class="chat-shell">
+        <header class="chat-header">
+            <div>
+                <p class="eyebrow">RSUD Prof. Dr. Margono Soekarjo</p>
+                <h1>Asisten Informasi RSMS</h1>
+                <p class="subtitle">Informasi layanan rumah sakit berbasis Knowledge Base.</p>
+            </div>
+            <button id="newChatButton" class="secondary-button" type="button">
+                Percakapan Baru
+            </button>
+        </header>
+
+        <section class="notice" aria-label="Pemberitahuan penting">
+            <strong>Informasi penting:</strong>
+            Chatbot ini tidak memberikan diagnosis, resep, atau keputusan medis.
+            Untuk kondisi darurat, segera datang ke IGD atau hubungi layanan darurat.
+        </section>
+
+        <section id="messages" class="messages" aria-live="polite">
+            <article class="message assistant-message">
+                <div class="message-label">Asisten RSMS</div>
+                <div class="message-content">
+                    Halo, saya Asisten Informasi RSMS. Silakan tanyakan informasi
+                    seperti jam layanan, pendaftaran, lokasi, parkir, atau ketentuan kunjungan.
+                </div>
+            </article>
+        </section>
+
+        <form id="chatForm" class="chat-form">
+            <label class="sr-only" for="messageInput">Tulis pertanyaan</label>
+            <textarea
+                id="messageInput"
+                rows="2"
+                maxlength="2000"
+                placeholder="Contoh: Kapan jam besuk pasien rawat inap?"
+                required
+            ></textarea>
+            <button id="sendButton" type="submit">Kirim</button>
+        </form>
+    </main>
+
+    <script src="/static/js/chat.js"></script>
+</body>
+</html>

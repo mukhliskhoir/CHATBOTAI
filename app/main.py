@@ -73,6 +73,15 @@ def health_check():
         }
 
 
+
+@app.get("/chat", response_class=HTMLResponse)
+def chatbot_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="chat.html",
+        context={},
+    )
+
 @app.get("/admin/login", response_class=HTMLResponse)
 def admin_login_page(request: Request):
     if request.session.get("admin_authenticated"):
@@ -122,3 +131,4 @@ def admin_portal(request: Request):
             "admin_username": request.session.get("admin_username", "Admin"),
         },
     )
+

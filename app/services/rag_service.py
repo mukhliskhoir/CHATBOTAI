@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.services.chat_service import chat_service
 from app.services.prompt_builder import build_messages
 from app.services.retrieval_service import search_knowledge_base
+from app.services.router_service import classify_intent, route_answer
 
 
 NO_CONTEXT_ANSWER = (
@@ -15,15 +16,11 @@ NO_CONTEXT_ANSWER = (
 
 
 def _build_sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Hilangkan sumber duplikat, tetapi pertahankan urutan relevansi."""
     sources: list[dict[str, Any]] = []
     seen: set[tuple[int | None, int | None]] = set()
 
     for result in results:
-        key = (
-            result.get("document_id"),
-            result.get("chunk_index"),
-        )
+        key = (result.get("document_id"), result.get("chunk_index"))
 
         if key in seen:
             continue
@@ -47,14 +44,6 @@ def _build_sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def answer_question(message: str) -> dict[str, Any]:
-    """
-    RAG pipeline dasar Fase 6.
-
-    1. Query embedding + vector retrieval.
-    2. Terapkan threshold cosine distance.
-    3. Bila tidak ada context cukup relevan, gunakan fallback aman.
-    4. Bila ada, kirim context ke SmartDev.
-    """
     question = message.strip()
 
     if len(question) < 3:
@@ -63,16 +52,29 @@ def answer_question(message: str) -> dict[str, Any]:
             detail="Pertanyaan minimal terdiri dari 3 karakter.",
         )
 
+    # Fase 7: route keselamatan/dinamis sebelum melakukan retrieval.
+    routed = route_answer(question)
+
+    if routed is not None:
+        return {
+            "answer": routed["answer"],
+            "sources": [],
+            "intent": routed["intent"],
+            "retrieval_status": f"ROUTED_{routed['intent']}",
+            "retrieved_chunks": 0,
+        }
+
+    # Route normal adalah Knowledge Base.
+    intent = classify_intent(question)
+
     retrieval = search_knowledge_base(
         query=question,
         top_k=settings.rag_top_k,
     )
 
-    all_results = retrieval["results"]
-
     relevant_results = [
         item
-        for item in all_results
+        for item in retrieval["results"]
         if item["cosine_distance"] <= settings.rag_max_cosine_distance
     ]
 
@@ -80,6 +82,7 @@ def answer_question(message: str) -> dict[str, Any]:
         return {
             "answer": NO_CONTEXT_ANSWER,
             "sources": [],
+            "intent": intent,
             "retrieval_status": "NO_RELEVANT_CONTEXT",
             "retrieved_chunks": 0,
         }
@@ -88,7 +91,6 @@ def answer_question(message: str) -> dict[str, Any]:
         messages = build_messages(question, relevant_results)
         answer = chat_service.generate_answer(messages)
     except Exception as exc:
-        # Jangan tampilkan detail gateway internal kepada pengguna.
         raise HTTPException(
             status_code=503,
             detail=(
@@ -100,6 +102,7 @@ def answer_question(message: str) -> dict[str, Any]:
     return {
         "answer": answer,
         "sources": _build_sources(relevant_results),
+        "intent": intent,
         "retrieval_status": "ANSWERED_FROM_KNOWLEDGE_BASE",
         "retrieved_chunks": len(relevant_results),
     }
