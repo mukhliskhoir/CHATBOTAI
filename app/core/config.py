@@ -20,19 +20,27 @@ class Settings(BaseSettings):
     upload_dir: str = "storage/uploads"
     max_upload_mb: int = 10
 
-    # AI Gateway / Chat Router
+    # AI Gateway
     router_base_url: str
     router_api_key: str
     router_model: str = "SmartDev"
 
-    # Embedding Fase 4
+    # Embedding
     embedding_model: str = "gemini/gemini-embedding-001"
     embedding_dim: int = 1536
     embedding_batch_size: int = 16
 
-    # Chunking Fase 4
+    # Chunking
     chunk_size_chars: int = 1600
     chunk_overlap_chars: int = 250
+
+    # RAG Retrieval
+    rag_top_k: int = 5
+    rag_max_cosine_distance: float = 0.35
+
+    # Chat Completion
+    chat_temperature: float = 0.2
+    chat_max_tokens: int = 500
 
     model_config = SettingsConfigDict(
         env_file=".env",

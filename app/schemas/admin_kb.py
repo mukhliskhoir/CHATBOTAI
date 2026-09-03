@@ -30,14 +30,13 @@ class SourceCreate(BaseModel):
 
 
 class RetrievalSearchRequest(BaseModel):
-    query: str = Field(
+    query: str = Field(min_length=3, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(
         min_length=3,
         max_length=2000,
-        description="Pertanyaan atau teks pencarian semantic.",
-    )
-    top_k: int = Field(
-        default=5,
-        ge=1,
-        le=20,
-        description="Jumlah maksimal chunk relevan yang dikembalikan.",
+        description="Pertanyaan pengguna untuk chatbot RSMS.",
     )

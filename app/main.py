@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -9,6 +9,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.core.config import settings
 from app.repositories.database import get_connection
 from app.routers.admin_kb import router as admin_kb_router
+from app.routers.chat import router as chat_router
 from app.services.auth_service import credentials_are_valid
 
 
@@ -16,14 +17,14 @@ BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(
     title="AI RAG RSMS",
-    version="0.3.0",
+    version="0.6.0",
 )
 
 app.add_middleware(
     SessionMiddleware,
     secret_key=settings.session_secret,
     same_site="lax",
-    https_only=False,  # Ubah True saat sudah menggunakan HTTPS.
+    https_only=False,  # Ubah True setelah HTTPS aktif.
 )
 
 app.mount(
@@ -35,6 +36,7 @@ app.mount(
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 app.include_router(admin_kb_router)
+app.include_router(chat_router)
 
 
 @app.get("/health")
