@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+﻿from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 
 from app.schemas.admin_kb import (
     ActiveUpdate,
@@ -7,7 +7,7 @@ from app.schemas.admin_kb import (
     TextDocumentCreate,
 )
 from app.services.auth_service import require_admin
-from app.services import kb_service
+from app.services import ingestion_service, kb_service
 
 
 router = APIRouter(
@@ -98,3 +98,39 @@ def document_active(document_id: int, payload: ActiveUpdate):
 @router.get("/ingestions")
 def ingestions(limit: int = Query(default=100, ge=1, le=500)):
     return kb_service.list_ingestions(limit=limit)
+
+
+# =========================
+# FASE 4: Ingestion Endpoint
+# =========================
+@router.post("/documents/{document_id}/ingest")
+def ingest_document(document_id: int):
+    """
+    Menjalankan ingestion pertama untuk dokumen.
+
+    Endpoint bersifat sinkron pada Fase 4:
+    request menunggu normalisasi, chunking, embedding, dan penyimpanan selesai.
+    """
+    return ingestion_service.ingest_document(
+        document_id=document_id,
+        reingest=False,
+    )
+
+
+@router.post("/documents/{document_id}/reingest")
+def reingest_document(document_id: int):
+    """
+    Proses ulang dokumen.
+
+    Chunk lama tidak dihapus sebelum seluruh embedding baru berhasil dibuat
+    dan transaksi SQL Server berhasil di-commit.
+    """
+    return ingestion_service.ingest_document(
+        document_id=document_id,
+        reingest=True,
+    )
+
+
+@router.get("/documents/{document_id}/ingestion-status")
+def ingestion_status(document_id: int):
+    return ingestion_service.get_latest_ingestion_status(document_id)
