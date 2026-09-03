@@ -27,3 +27,17 @@ class SourceCreate(BaseModel):
     source_location: str | None = Field(default=None, max_length=1000)
     description: str | None = Field(default=None, max_length=500)
     sync_mode: Literal["MANUAL", "SCHEDULED", "ON_DEMAND"] | None = None
+
+
+class RetrievalSearchRequest(BaseModel):
+    query: str = Field(
+        min_length=3,
+        max_length=2000,
+        description="Pertanyaan atau teks pencarian semantic.",
+    )
+    top_k: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description="Jumlah maksimal chunk relevan yang dikembalikan.",
+    )

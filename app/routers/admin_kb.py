@@ -3,11 +3,12 @@
 from app.schemas.admin_kb import (
     ActiveUpdate,
     CategoryCreate,
+    RetrievalSearchRequest,
     SourceCreate,
     TextDocumentCreate,
 )
 from app.services.auth_service import require_admin
-from app.services import ingestion_service, kb_service
+from app.services import ingestion_service, kb_service, retrieval_service
 
 
 router = APIRouter(
@@ -101,16 +102,10 @@ def ingestions(limit: int = Query(default=100, ge=1, le=500)):
 
 
 # =========================
-# FASE 4: Ingestion Endpoint
+# FASE 4 — Ingestion
 # =========================
 @router.post("/documents/{document_id}/ingest")
 def ingest_document(document_id: int):
-    """
-    Menjalankan ingestion pertama untuk dokumen.
-
-    Endpoint bersifat sinkron pada Fase 4:
-    request menunggu normalisasi, chunking, embedding, dan penyimpanan selesai.
-    """
     return ingestion_service.ingest_document(
         document_id=document_id,
         reingest=False,
@@ -119,12 +114,6 @@ def ingest_document(document_id: int):
 
 @router.post("/documents/{document_id}/reingest")
 def reingest_document(document_id: int):
-    """
-    Proses ulang dokumen.
-
-    Chunk lama tidak dihapus sebelum seluruh embedding baru berhasil dibuat
-    dan transaksi SQL Server berhasil di-commit.
-    """
     return ingestion_service.ingest_document(
         document_id=document_id,
         reingest=True,
@@ -134,3 +123,20 @@ def reingest_document(document_id: int):
 @router.get("/documents/{document_id}/ingestion-status")
 def ingestion_status(document_id: int):
     return ingestion_service.get_latest_ingestion_status(document_id)
+
+
+# =========================
+# FASE 5 — Retrieval
+# =========================
+@router.post("/retrieval/search")
+def retrieval_search(payload: RetrievalSearchRequest):
+    """
+    Test semantic/vector search pada Knowledge Base aktif.
+
+    Endpoint ini belum menghasilkan jawaban AI.
+    Hasil chunk relevan akan digunakan oleh Fase 6 RAG Chat Backend.
+    """
+    return retrieval_service.search_knowledge_base(
+        query=payload.query,
+        top_k=payload.top_k,
+    )
