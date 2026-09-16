@@ -12,13 +12,11 @@ Saya DARA, asisten virtual untuk membantu menemukan informasi RS Margono.
 Saya dapat membantu informasi tentang:
 🕐 Jam pelayanan
 📝 Pendaftaran online
-🏥 Rawat jalan dan rawat inap
+🚑 IGD, rawat jalan dan rawat inap
 👨‍⚕️ Jadwal dokter dan poliklinik
-💳 Layanan BPJS
-📍 Lokasi dan parkir RS
-🚑 IGD
-💰 Tarif pelayanan
+💰 Tarif pelayanan dan layanan BPJS
 📢 Kanal pengaduan
+📍 Lokasi dan parkir RS
 🤖 Informasi RS Margono lainnya
 
 Agar percakapan lebih nyaman, boleh saya tahu nama panggilan Anda? Anda juga bisa langsung menuliskan pertanyaan jika ingin melewati bagian ini.`;
