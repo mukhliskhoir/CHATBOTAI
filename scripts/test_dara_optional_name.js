@@ -18,7 +18,7 @@ const context = {
 vm.createContext(context);
 vm.runInContext(
     source.slice(start, end) +
-    ";this.extractOptionalName=extractOptionalName;this.SKIP_NAME_PATTERN=SKIP_NAME_PATTERN;",
+    ";this.extractOptionalName=extractOptionalName;this.parseOptionalName=parseOptionalName;this.resolveStoredNameMessage=resolveStoredNameMessage;this.SKIP_NAME_PATTERN=SKIP_NAME_PATTERN;",
     context
 );
 
@@ -45,6 +45,32 @@ for (const [input, expected] of cases) {
 
 if (!context.SKIP_NAME_PATTERN.test("tidak perlu")) {
     throw new Error("Frasa lewati tidak dikenali");
+}
+if (context.parseOptionalName("Andi").explicit !== false) {
+    throw new Error("Nama polos tidak boleh dianggap perintah ganti nama eksplisit");
+}
+if (context.parseOptionalName("panggil saya Budi").explicit !== true) {
+    throw new Error("Pola panggil saya harus dianggap eksplisit");
+}
+if (!source.includes("Nama Anda sudah saya catat")) {
+    throw new Error("Balasan nama berulang belum tersedia");
+}
+if (!source.includes("saya akan memanggil Anda")) {
+    throw new Error("Balasan pergantian nama eksplisit belum tersedia");
+}
+const decisions = [
+    ["andi", "repeat", "Andi"],
+    ["nama saya Budi", "update", "Budi"],
+    ["panggil saya Budi", "update", "Budi"],
+    ["Budi", "clarify", "Budi"],
+    ["jam IGD", "backend", undefined],
+];
+for (const [message, action, name] of decisions) {
+    const actual = context.resolveStoredNameMessage("Andi", message);
+    if (actual.action !== action || actual.name !== name) {
+        throw new Error(`${message}: harap ${action}/${name}, hasil ${actual.action}/${actual.name}`);
+    }
+    console.log(`PASS stored Andi + ${message} => ${action}`);
 }
 if (!(source.indexOf("handleOptionalName(message)") < source.indexOf("fetch(\"/api/chat\""))) {
     throw new Error("Nama harus diproses sebelum request API");

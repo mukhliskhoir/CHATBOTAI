@@ -49,7 +49,7 @@ function titleCaseName(value) {
         .join(" ");
 }
 
-function extractOptionalName(message) {
+function parseOptionalName(message) {
     if (SKIP_NAME_PATTERN.test(message)) {
         return null;
     }
@@ -67,11 +67,69 @@ function extractOptionalName(message) {
         return null;
     }
 
-    return titleCaseName(candidate);
+    return { name: titleCaseName(candidate), explicit: Boolean(explicit) };
+}
+
+function extractOptionalName(message) {
+    return parseOptionalName(message)?.name || null;
+}
+
+function resolveStoredNameMessage(storedName, message) {
+    const parsed = parseOptionalName(message);
+    if (!parsed) {
+        return { action: "backend" };
+    }
+    if (parsed.name.toLocaleLowerCase("id-ID") === storedName.toLocaleLowerCase("id-ID")) {
+        return { action: "repeat", name: storedName };
+    }
+    if (parsed.explicit) {
+        return { action: "update", name: parsed.name };
+    }
+    return { action: "clarify", name: parsed.name };
 }
 
 function handleOptionalName(message) {
-    if (sessionStorage.getItem(NAME_STORAGE_KEY)) {
+    const storedName = sessionStorage.getItem(NAME_STORAGE_KEY);
+
+    if (storedName && storedName !== NAME_SKIPPED) {
+        const decision = resolveStoredNameMessage(storedName, message);
+        if (decision.action === "backend") {
+            return false;
+        }
+
+        appendMessage("user", message);
+        input.value = "";
+
+        if (decision.action === "repeat") {
+            appendMessage(
+                "assistant",
+                `Baik, ${storedName}. Nama Anda sudah saya catat. Silakan tuliskan informasi RS Margono yang ingin ditanyakan.`
+            );
+            input.focus();
+            return true;
+        }
+
+        if (decision.action === "update") {
+            sessionStorage.setItem(NAME_STORAGE_KEY, decision.name);
+            appendMessage(
+                "assistant",
+                `Baik, saya akan memanggil Anda ${decision.name}. Silakan tuliskan informasi yang dibutuhkan.`
+            );
+            input.focus();
+            return true;
+        }
+
+        // Nama berbeda tanpa pengantar bersifat ambigu (bisa nama dokter).
+        // Jangan otomatis mengganti identitas; minta pengguna memperjelas.
+        appendMessage(
+            "assistant",
+            `Apakah Anda ingin mengganti nama panggilan menjadi ${decision.name}? Jika ya, tuliskan “panggil saya ${decision.name}”. Jika bukan, silakan tuliskan pertanyaannya lebih lengkap.`
+        );
+        input.focus();
+        return true;
+    }
+
+    if (storedName === NAME_SKIPPED) {
         return false;
     }
 
