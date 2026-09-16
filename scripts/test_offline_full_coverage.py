@@ -54,6 +54,25 @@ class OfflineFullCoverageTests(unittest.TestCase):
         r = self._ask("Bagaimana cara melakukan pendaftaran online?")
         self.assertIn(r["retrieval_status"], ("KEYWORD_MATCH", "DETERMINISTIC"))
 
+    def test_online_registration_variants_use_official_full_answer(self):
+        answers = []
+        for question in (
+            "pendaftaran online",
+            "link pendaftaran online",
+            "cara daftar online",
+            "registrasi online",
+        ):
+            r = self._ask(question)
+            self.assertEqual("DETERMINISTIC", r["retrieval_status"], question)
+            self.assertIn("Pendaftaran Online Pasien RSMS", r["answer"], question)
+            self.assertIn("https://rsmargono.jatengprov.go.id/registrasi-online", r["answer"], question)
+            self.assertIn("Aplikasi RSMS Online", r["answer"], question)
+            self.assertIn("081-1293-3433", r["answer"], question)
+            answers.append(r["answer"])
+        self.assertEqual(answers[0], answers[1])
+        self.assertEqual(answers[0], answers[2])
+        self.assertEqual(answers[0], answers[3])
+
     def test_faq_jadwal_dokter_topic(self):
         r = self._ask("Dimana pasien bisa melihat jadwal dokter dan poliklinik?")
         self.assertIn(r["retrieval_status"], ("KEYWORD_MATCH", "DETERMINISTIC"))
