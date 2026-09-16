@@ -1,11 +1,14 @@
-﻿from fastapi import APIRouter, Request, status
+import asyncio
+from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.schemas.admin_kb import ChatRequest
 from app.services.audit_service import write_chat_audit
 from app.services.guardrail_service import validate_chat_message
-from app.services.rag_service import answer_question
+from app.services.hybrid_router import answer_question_hybrid
+from app.services.offline_detector import record_failure
+from app.services.rag_service import answer_question as _rag_answer, GATEWAY_DOWN_ANSWER
 from app.services.rate_limit_service import rate_limiter
 
 
@@ -22,7 +25,7 @@ def _client_ip(request: Request) -> str:
 
 
 @router.post("/chat")
-def chat(payload: ChatRequest, request: Request):
+async def chat(payload: ChatRequest, request: Request):
     client_ip = _client_ip(request)
 
     # Rate limiting harus terjadi sebelum pemanggilan embedding / gateway AI.
@@ -34,7 +37,8 @@ def chat(payload: ChatRequest, request: Request):
     )
 
     if not guardrail.is_allowed:
-        write_chat_audit(
+        await asyncio.to_thread(
+            write_chat_audit,
             client_ip=client_ip,
             message=payload.message,
             message_preview=guardrail.safe_preview,
@@ -58,9 +62,14 @@ def chat(payload: ChatRequest, request: Request):
         )
 
     try:
-        result = answer_question(payload.message)
+        # Total hard deadline: timeout_total_s. Jika lewat, langsung fallback.
+        result = await asyncio.wait_for(
+            answer_question_hybrid(payload.message, _rag_answer),
+            timeout=settings.timeout_total_s,
+        )
 
-        write_chat_audit(
+        await asyncio.to_thread(
+            write_chat_audit,
             client_ip=client_ip,
             message=payload.message,
             message_preview=guardrail.safe_preview,
@@ -73,8 +82,37 @@ def chat(payload: ChatRequest, request: Request):
 
         return result
 
+    except asyncio.TimeoutError:
+        # Deadline total tercapai — layanan gateway kemungkinan lambat/hang.
+        # Circuit breaker perlu tahu ini juga, karena task LLM yang dibatalkan
+        # oleh wait_for eksternal tidak sempat memanggil record_failure sendiri.
+        record_failure(context="TOTAL_TIMEOUT")
+        await asyncio.to_thread(
+            write_chat_audit,
+            client_ip=client_ip,
+            message=payload.message,
+            message_preview=guardrail.safe_preview,
+            intent=None,
+            retrieval_status="TIMEOUT",
+            source_count=0,
+            is_sensitive_input=False,
+            response_status="FALLBACK",
+            error_code="TOTAL_TIMEOUT",
+        )
+        return {
+            "answer": GATEWAY_DOWN_ANSWER,
+            "sources": [],
+            "intent": None,
+            "retrieval_status": "TIMEOUT",
+        }
+
     except Exception:
-        write_chat_audit(
+        # Semua error (termasuk HTTPException 503 dari answer_question) ditangkap
+        # dan dikembalikan sebagai JSON 200 + fallback agar frontend tidak menampilkan
+        # pesan "kendala" akibat gagal parse JSON 503.
+        record_failure(context="CHAT_PROCESSING_ERROR")
+        await asyncio.to_thread(
+            write_chat_audit,
             client_ip=client_ip,
             message=payload.message,
             message_preview=guardrail.safe_preview,
@@ -82,7 +120,12 @@ def chat(payload: ChatRequest, request: Request):
             retrieval_status="ERROR",
             source_count=0,
             is_sensitive_input=False,
-            response_status="ERROR",
+            response_status="FALLBACK",
             error_code="CHAT_PROCESSING_ERROR",
         )
-        raise
+        return {
+            "answer": GATEWAY_DOWN_ANSWER,
+            "sources": [],
+            "intent": None,
+            "retrieval_status": "ERROR",
+        }

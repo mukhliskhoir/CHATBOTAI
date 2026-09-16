@@ -1,6 +1,5 @@
 from contextlib import contextmanager
 from typing import Iterator
-
 import pyodbc
 
 from app.core.config import settings

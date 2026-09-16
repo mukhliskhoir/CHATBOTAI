@@ -29,5 +29,13 @@ logs/
 *.log
 
 # Test / temp
-test_*.py
+/test_*.py
 *.tmp
+
+# Local backup / generated preview / runtime uploads
+app.zip
+app/main - Copybackup.py
+doctor_schedule_preview.json
+app/storage/uploads/*
+!app/storage/uploads/.gitkeep
+DARA.jpeg

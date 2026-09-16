@@ -1,0 +1,168 @@
+"""Rangkaian template respons hybrid untuk setiap topik KB.
+
+Setiap fungsi menerima satu chunk (atau data terstruktur) lalu menghasilkan
+teks yang siap dikirim ke pengguna — tanpa memanggil LLM.
+
+Sumber data utama:
+  - jadwal: website_sync_service (parse terstruktur per klinik/dokter)
+  - faq: faq_import_service (satu baris Excel = satu chunk)
+  - generic: dokumen teks PDF/teks admin (chunk_text dari DB)
+"""
+
+import re
+
+EMERGENCY_TAIL = (
+    "Untuk kondisi darurat, jangan tunda dan segera datang "
+    "ke Instalasi Gawat Darurat (IGD) RSUD Prof. Dr. Margono Soekarjo."
+)
+
+
+# --------------------------------------------------------------------------- #
+#  formatter utilitas
+# --------------------------------------------------------------------------- #
+
+def _bullet(name: str, days: list[str] | str) -> str:
+    if isinstance(days, list):
+        d = ", ".join(days) if days else "Jadwal tidak tersedia"
+    else:
+        d = str(days) if days else "Jadwal tidak tersedia"
+    return f"• {name} — {d}"
+
+
+def _format_jadwal_from_chunk(chunk_text: str) -> str:
+    """Ambil nama klinik + daftar dokter dari chunk terstruktur."""
+    lines = [ln.strip() for ln in chunk_text.strip().splitlines() if ln.strip()]
+    if not lines:
+        return chunk_text
+    header = lines[0]
+    bullets = []
+    for ln in lines[1:]:
+        if ln.startswith("-"):
+            # pola "- dr. X: Senin, Selasa, ..."
+            parts = ln.lstrip("- ").split(":", 1)
+            name = parts[0].strip()
+            days_raw = parts[1].strip() if len(parts) > 1 else ""
+            days = [d.strip() for d in days_raw.split(",") if d.strip()]
+            bullets.append(_bullet(name, days))
+        else:
+            bullets.append(ln)
+    return header + "\n\n" + "\n".join(bullets)
+
+
+# --------------------------------------------------------------------------- #
+#  topik → template
+# --------------------------------------------------------------------------- #
+
+SCHEDULE_CONFIRM_TAIL = (
+    "Jadwal dapat berubah sewaktu-waktu; silakan konfirmasi kembali "
+    "ke bagian pendaftaran RSUD Prof. Dr. Margono Soekarjo."
+)
+
+
+def jadwal_klinik(chunk_text: str) -> str:
+    formatted = _format_jadwal_from_chunk(chunk_text)
+    return f"Berikut jadwal kliniknya:\n\n{formatted}\n\n{SCHEDULE_CONFIRM_TAIL}"
+
+
+def jadwal_dokter(chunk_text: str, nama_dokter: str = "") -> str:
+    """Satu dokter dari satu klinik/unit."""
+    formatted = _format_jadwal_from_chunk(chunk_text)
+    return f"Berikut jadwal praktik dokter yang Anda cari:\n\n{formatted}\n\n{SCHEDULE_CONFIRM_TAIL}"
+
+
+def jam_pelayanan(chunk_text: str) -> str:
+    """Ambil hanya blok rawat jalan, tanpa blok IGD atau penutup pendaftaran."""
+    text = chunk_text.strip()
+    marker = re.search(r"(?im)^[ \t]*Jam Operasional Rawat Jalan[ \t]*:[ \t]*$", text)
+    if marker:
+        lines = text[marker.start():].splitlines()
+        focused = [lines[0].strip()]
+        for line in lines[1:]:
+            stripped = line.strip()
+            if not stripped:
+                break
+            if re.match(r"^(?:[*•-]\s*)?(?:Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)\b", stripped, re.I):
+                focused.append(stripped)
+            else:
+                break
+        text = "\n".join(focused)
+    return "Berikut informasi jam pelayanan rawat jalan:\n\n" + _normalize_hour_bullets(text)
+
+
+def jam_kunjung(chunk_text: str) -> str:
+    return "Berikut informasi jam kunjung pasien rawat inap:\n\n" + _normalize_hour_bullets(chunk_text)
+
+
+def jam_pendaftaran(chunk_text: str) -> str:
+    return "Berikut informasi jam loket pendaftaran:\n\n" + _normalize_hour_bullets(chunk_text)
+
+
+def igd(chunk_text: str) -> str:
+    return "Berikut informasi jam layanan IGD:\n\n" + _normalize_hour_bullets(chunk_text)
+
+
+def _normalize_hour_bullets(chunk_text: str) -> str:
+    """Rapikan marker daftar tanpa mengubah fakta/jam dari KB."""
+    return re.sub(r"(?m)^\s*\*\s+", "• ", chunk_text.strip())
+
+
+def lokasi(chunk_text: str) -> str:
+    """Ambil kalimat lokasi saja agar chunk profil PDF tidak ditampilkan penuh."""
+    # Keep the complete explicit address block, including unit names/contacts.
+    # Never split periods: Prof., Dr., Jl., decimals and URLs are not boundaries.
+    marker = re.search(r"(?im)^\s*Kedudukan Rumah Sakit\s*$", chunk_text)
+    if marker:
+        return chunk_text[marker.end():].strip()
+    return chunk_text.strip()
+
+
+FAQ_HEADINGS = {
+    "PENDAFTARAN RAWAT JALAN": "Informasi pendaftaran rawat jalan:",
+    "PENDAFTARAN ONLINE": "Informasi pendaftaran online:",
+    "JADWAL DOKTER": "Informasi jadwal dokter:",
+    "PELAYANAN RAWAT JALAN": "Informasi pelayanan rawat jalan:",
+    "TARIF PELAYANAN": "Informasi tarif pelayanan:",
+    "PELAYANAN RAWAT INAP": "Informasi pelayanan rawat inap:",
+    "JAM KUNJUNG PASIEN": "Informasi kunjungan pasien:",
+    "INSTALASI GAWAT DARURAT (IGD)": "Informasi layanan IGD:",
+    "METODE PEMBAYARAN": "Informasi pembayaran:",
+    "ASURANSI/ KERJA SAMA": "Informasi asuransi dan kerja sama:",
+    "LAYANAN PENGADUAN": "Informasi layanan pengaduan:",
+}
+
+# Penutup singkat khusus per topik; tidak menambah fakta baru, hanya
+# mengarahkan konfirmasi ke kanal yang tepat untuk topik tersebut.
+FAQ_TAILS = {
+    "TARIF PELAYANAN": "Tarif dapat berubah; silakan konfirmasi nominal terbaru ke bagian pendaftaran.",
+    "INSTALASI GAWAT DARURAT (IGD)": EMERGENCY_TAIL,
+    "LAYANAN PENGADUAN": "Sampaikan pengaduan melalui kanal resmi RSMS di atas agar segera ditindaklanjuti.",
+    "JADWAL DOKTER": SCHEDULE_CONFIRM_TAIL,
+}
+
+
+def faq_fallback(chunk_text: str, topic: str = "") -> str:
+    """Tampilkan hanya isi Jawaban FAQ; label metadata tidak ditampilkan."""
+    marker = re.search(r"(?im)^[ \t]*Jawaban[ \t]*:", chunk_text)
+    if marker:
+        answer = chunk_text[marker.end():].strip()
+        if answer:
+            topic_key = str(topic).strip().upper()
+            heading = FAQ_HEADINGS.get(topic_key)
+            tail = FAQ_TAILS.get(topic_key)
+            body = f"{heading}\n\n{answer}" if heading else answer
+            return f"{body}\n\n{tail}" if tail else body
+    return chunk_text.strip()
+
+
+def generic_answer(chunk_text: str) -> str:
+    # Preserve narrative fragments verbatim; do not invent or truncate summaries.
+    return chunk_text.strip()
+
+
+def not_found() -> str:
+    return (
+        "Maaf, saya belum menemukan informasi mengenai hal tersebut "
+        "di Knowledge Base kami.\n\n"
+        "Silakan hubungi bagian pendaftaran atau layanan informasi "
+        "RSUD Prof. Dr. Margono Soekarjo untuk bantuan lebih lanjut."
+    )

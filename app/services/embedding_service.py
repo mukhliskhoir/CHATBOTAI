@@ -1,4 +1,6 @@
-﻿from openai import OpenAI
+import asyncio
+import httpx2 as httpx
+from openai import OpenAI
 
 from app.core.config import settings
 
@@ -14,12 +16,20 @@ class EmbeddingService:
     """
 
     def __init__(self) -> None:
+        # Transport timeout keras (margin +1s) dan max_retries=0 — lihat
+        # alasan di ChatService: cegah thread zombie & retry senyap.
+        transport_timeout = httpx.Timeout(
+            settings.timeout_embedding_s + 1.0,
+            connect=1.0,
+        )
         self.client = OpenAI(
             base_url=settings.router_base_url,
             api_key=settings.router_api_key,
+            timeout=transport_timeout,
+            max_retries=0,
         )
 
-    def create_embeddings(self, texts: list[str]) -> list[list[float]]:
+    def _create_sync(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
 
@@ -52,6 +62,17 @@ class EmbeddingService:
             )
 
         return embeddings
+
+    async def create_embeddings(self, texts: list[str]) -> list[list[float]]:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._create_sync, texts),
+                timeout=settings.timeout_embedding_s,
+            )
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(
+                f"Embedding timeout (> {settings.timeout_embedding_s}s)"
+            ) from exc
 
 
 embedding_service = EmbeddingService()

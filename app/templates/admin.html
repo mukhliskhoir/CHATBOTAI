@@ -22,6 +22,7 @@
                 <button class="nav-item" data-view="documents">Dokumen</button>
                 <button class="nav-item" data-view="add-text">Tambah Teks</button>
                 <button class="nav-item" data-view="upload-pdf">Upload PDF</button>
+                <button class="nav-item" data-view="import-excel">Import Excel</button>
                 <button class="nav-item" data-view="categories">Kategori</button>
                 <button class="nav-item" data-view="sources">Sumber</button>
                 <button class="nav-item" data-view="ingestions">Status Ingestion</button>
@@ -133,6 +134,30 @@
                 </div>
             </section>
 
+            <section id="view-import-excel" class="view">
+                <div class="panel">
+                    <h2>Import Excel FAQ</h2>
+                    <p class="muted">Satu baris Excel menjadi satu informasi Knowledge Base. Header wajib pada baris pertama: TOPIK, NO, TANYA, JAWAB.</p>
+                    <p><a class="btn btn-secondary" href="/api/admin/faq/template">Download Template Excel</a></p>
+                    <form id="excel-form" class="stack">
+                        <p class="muted"><strong>Kategori KB:</strong> FAQ RSMS (dibuat dan dipilih otomatis). TOPIK pada Excel tetap disimpan per baris.</p>
+                        <label>Judul Dokumen <input id="excel-title" value="FAQ RSMS" maxlength="255" required></label>
+                        <label>File Excel <input id="excel-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label>
+                        <div class="actions">
+                            <button id="excel-preview-button" class="btn btn-secondary" type="button">Validasi & Preview</button>
+                            <button id="excel-import-button" class="btn btn-primary" type="submit" disabled>Sinkronkan ke KB</button>
+                        </div>
+                    </form>
+                    <div id="excel-summary" class="muted"></div>
+                    <div id="excel-preview-wrap" class="table-wrap" hidden>
+                        <table>
+                            <thead><tr><th>Status</th><th>Baris</th><th>TOPIK</th><th>NO</th><th>TANYA</th><th>JAWAB</th></tr></thead>
+                            <tbody id="excel-preview-table"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
             <section id="view-categories" class="view">
                 <div class="grid-two">
                     <div class="panel">
@@ -241,6 +266,6 @@
         </main>
     </div>
 
-    <script src="/static/js/admin.js"></script>
+    <script src="/static/js/admin.js?v=20260910-2"></script>
 </body>
 </html>

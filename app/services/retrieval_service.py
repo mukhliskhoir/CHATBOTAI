@@ -1,11 +1,9 @@
-﻿import json
+import json
 from typing import Any
-
 from fastapi import HTTPException
 
 from app.core.config import settings
 from app.repositories.database import db_connection
-from app.services.embedding_service import embedding_service
 
 
 def _rows_to_dicts(cursor) -> list[dict[str, Any]]:
@@ -14,50 +12,34 @@ def _rows_to_dicts(cursor) -> list[dict[str, Any]]:
 
 
 def _parse_metadata(value: Any) -> dict[str, Any] | None:
-    """Ubah metadata_json menjadi dictionary bila JSON-nya valid."""
     if not value:
         return None
-
     try:
         return json.loads(value)
     except (TypeError, json.JSONDecodeError):
         return {"raw_metadata": str(value)}
 
 
-def search_knowledge_base(query: str, top_k: int = 5) -> dict[str, Any]:
-    """
-    Exact vector search menggunakan cosine distance SQL Server 2025.
-
-    Hanya mengambil:
-    - chunk aktif;
-    - dokumen aktif;
-    - embedding yang tersedia.
-
-    Nilai distance lebih kecil = lebih relevan.
-    Nilai similarity = 1 - cosine_distance, hanya untuk kemudahan pembacaan.
-    """
-    normalized_query = query.strip()
-
-    if len(normalized_query) < 3:
+def search_knowledge_base(
+    query: str,
+    top_k: int = 5,
+    query_embedding: list[float] | None = None,
+) -> dict[str, Any]:
+    if not query.strip():
         raise HTTPException(
-            status_code=422,
-            detail="Pertanyaan minimal terdiri dari 3 karakter.",
+            status_code=422, detail="Query pencarian tidak boleh kosong."
         )
 
     safe_top_k = max(1, min(top_k, 20))
 
-    # create_embeddings selalu memvalidasi dimensi hasil = EMBEDDING_DIM.
-    query_embedding = embedding_service.create_embeddings([normalized_query])[0]
+    if query_embedding is None:
+        from app.services.embedding_service import embedding_service
 
-    if len(query_embedding) != settings.embedding_dim:
-        raise RuntimeError(
-            f"Embedding query berdimensi {len(query_embedding)}, "
-            f"seharusnya {settings.embedding_dim}."
-        )
+        query_embedding = embedding_service.create_embeddings([query])[0]
 
     query_vector_json = json.dumps(query_embedding, separators=(",", ":"))
+    dim = settings.embedding_dim
 
-    # top_k telah dibatasi sebagai integer, sehingga aman digunakan dalam TOP().
     sql = f"""
         SELECT TOP {safe_top_k}
             ch.chunk_id,
@@ -74,7 +56,7 @@ def search_knowledge_base(query: str, top_k: int = 5) -> dict[str, Any]:
             CAST(
                 VECTOR_DISTANCE(
                     'cosine',
-                    CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(1536)),
+                    CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR({dim})),
                     ch.embedding
                 )
                 AS FLOAT
@@ -92,7 +74,7 @@ def search_knowledge_base(query: str, top_k: int = 5) -> dict[str, Any]:
         ORDER BY
             VECTOR_DISTANCE(
                 'cosine',
-                CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(1536)),
+                CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR({dim})),
                 ch.embedding
             ) ASC,
             ch.document_id ASC,
@@ -101,9 +83,6 @@ def search_knowledge_base(query: str, top_k: int = 5) -> dict[str, Any]:
 
     with db_connection() as conn:
         cursor = conn.cursor()
-
-        # Parameter vector dikirim dua kali:
-        # satu untuk SELECT distance dan satu untuk ORDER BY.
         cursor.execute(
             sql,
             query_vector_json,
@@ -112,11 +91,9 @@ def search_knowledge_base(query: str, top_k: int = 5) -> dict[str, Any]:
         rows = _rows_to_dicts(cursor)
 
     results: list[dict[str, Any]] = []
-
     for row in rows:
         distance = float(row.pop("cosine_distance"))
         metadata = _parse_metadata(row.pop("metadata_json", None))
-
         results.append(
             {
                 **row,
@@ -127,7 +104,7 @@ def search_knowledge_base(query: str, top_k: int = 5) -> dict[str, Any]:
         )
 
     return {
-        "query": normalized_query,
+        "query": query,
         "top_k": safe_top_k,
         "embedding_model": settings.embedding_model,
         "embedding_dimension": settings.embedding_dim,

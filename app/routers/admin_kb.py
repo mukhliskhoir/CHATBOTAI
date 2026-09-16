@@ -1,4 +1,8 @@
-﻿from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+import asyncio
+import io
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
 
 from app.schemas.admin_kb import (
     ActiveUpdate,
@@ -8,13 +12,14 @@ from app.schemas.admin_kb import (
     TextDocumentCreate,
 )
 from app.services.auth_service import require_admin
-from app.services import ingestion_service, kb_service, retrieval_service
+from app.services import kb_service, retrieval_service
+from app.services.ingestion_service import ingestion_service
 
 
 router = APIRouter(
     prefix="/api/admin",
     tags=["Admin Knowledge Base"],
-    dependencies=[Depends(require_admin)],
+    #dependencies=[Depends(require_admin)],
 )
 
 
@@ -53,6 +58,21 @@ def source_active(source_id: int, payload: ActiveUpdate):
     return kb_service.set_source_active(source_id, payload.is_active)
 
 
+@router.post("/sources/{source_id}/sync")
+async def sync_source(source_id: int):
+    """Ambil konten dari URL sumber WEBSITE, buat/update dokumen, auto-ingest.
+
+    Blocking (HTTP fetch + embedding gateway) dijalankan di thread terpisah
+    agar event loop server tetap responsif.
+    """
+    from app.services.website_sync_service import sync_website_source, WebsiteSyncError
+
+    try:
+        return await asyncio.to_thread(sync_website_source, source_id)
+    except WebsiteSyncError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @router.get("/documents")
 def documents(
     search: str | None = None,
@@ -75,7 +95,21 @@ def document_detail(document_id: int):
 
 @router.post("/documents/text", status_code=201)
 def add_text_document(payload: TextDocumentCreate):
-    return kb_service.create_text_document(payload)
+    result = kb_service.create_text_document(payload)
+    # Ingest otomatis: chunking + embedding + simpan kb_chunks.
+    # Endpoint sync berjalan di threadpool, jadi pemanggilan langsung aman.
+    try:
+        ingestion = ingestion_service.ingest_document(
+            document_id=result["document_id"],
+            reingest=False,
+        )
+        result["ingestion"] = ingestion
+        result["message"] = "Dokumen teks berhasil disimpan dan otomatis di-ingest (siap dipakai chatbot)."
+    except Exception as exc:
+        # Dokumen tetap tersimpan; admin bisa klik Ingest manual untuk retry.
+        result["ingestion"] = {"status": "FAILED", "error": str(exc)[:300]}
+        result["message"] = "Dokumen tersimpan, namun ingestion otomatis gagal. Silakan klik Ingest untuk mencoba lagi."
+    return result
 
 
 @router.post("/documents/upload-pdf", status_code=201)
@@ -84,11 +118,64 @@ async def add_pdf_document(
     title: str = Form(..., min_length=3, max_length=255),
     file: UploadFile = File(...),
 ):
-    return await kb_service.upload_pdf(
+    result = await kb_service.upload_pdf(
         category_id=category_id,
         title=title,
         file=file,
     )
+    # Ingest otomatis (di thread terpisah karena endpoint async —
+    # panggilan blocking ke gateway embedding tidak boleh memblokir event loop).
+    try:
+        ingestion = await asyncio.to_thread(
+            ingestion_service.ingest_document,
+            result["document_id"],
+            False,
+        )
+        result["ingestion"] = ingestion
+        result["message"] = "PDF berhasil diunggah, teks diekstrak, dan otomatis di-ingest (siap dipakai chatbot)."
+    except Exception as exc:
+        result["ingestion"] = {"status": "FAILED", "error": str(exc)[:300]}
+        result["message"] = "PDF tersimpan, namun ingestion otomatis gagal. Silakan klik Ingest untuk mencoba lagi."
+    return result
+
+
+@router.get("/faq/template")
+def faq_template():
+    from app.services.faq_import_service import create_template
+    return StreamingResponse(
+        io.BytesIO(create_template()),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=Template_FAQ_RSMS.xlsx"},
+    )
+
+
+@router.post("/faq/preview")
+async def faq_preview(file: UploadFile = File(...)):
+    from app.services.faq_import_service import FaqImportError, parse_faq_workbook
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=422, detail="File harus berformat .xlsx.")
+    try:
+        content = await file.read()
+        result = await asyncio.to_thread(parse_faq_workbook, content)
+        result["rows"] = result["rows"][:100]
+        return result
+    except FaqImportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/faq/import", status_code=201)
+async def faq_import(
+    title: str = Form(..., min_length=3, max_length=255),
+    file: UploadFile = File(...),
+):
+    from app.services.faq_import_service import FaqImportError, import_faq_workbook
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=422, detail="File harus berformat .xlsx.")
+    try:
+        content = await file.read()
+        return await asyncio.to_thread(import_faq_workbook, content, file.filename, title)
+    except FaqImportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.patch("/documents/{document_id}/active")

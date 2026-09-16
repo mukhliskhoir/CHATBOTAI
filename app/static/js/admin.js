@@ -9,6 +9,7 @@ const viewMeta = {
     documents: ["Dokumen", "Kelola dokumen Knowledge Base."],
     "add-text": ["Tambah Teks", "Tambahkan knowledge manual melalui teks."],
     "upload-pdf": ["Upload PDF", "Unggah PDF digital dan ekstrak text layer."],
+    "import-excel": ["Import Excel", "Import FAQ terstruktur: satu baris menjadi satu informasi KB."],
     categories: ["Kategori", "Kelola kategori Knowledge Base."],
     sources: ["Sumber", "Kelola sumber Knowledge Base."],
     ingestions: ["Status Ingestion", "Pantau status proses dokumen."],
@@ -92,10 +93,13 @@ function fillCategorySelects() {
         .map(x => `<option value="${x.category_id}">${escapeHtml(x.category_name)}</option>`)
         .join("");
 
-    document.getElementById("text-category").innerHTML = options;
-    document.getElementById("pdf-category").innerHTML = options;
+    ["text-category", "pdf-category"].forEach(id => {
+        const select = document.getElementById(id);
+        if (select) select.innerHTML = options;
+    });
 
-    document.getElementById("document-category-filter").innerHTML =
+    const documentFilter = document.getElementById("document-category-filter");
+    if (documentFilter) documentFilter.innerHTML =
         `<option value="">Semua kategori</option>` + activeCategories
             .map(x => `<option value="${x.category_id}">${escapeHtml(x.category_name)}</option>`)
             .join("");
@@ -232,6 +236,11 @@ async function loadSources() {
                     onclick="toggleSource(${row.source_id}, ${!row.is_active})">
                     ${row.is_active ? "Nonaktifkan" : "Aktifkan"}
                 </button>
+                ${row.source_type === "WEBSITE" ? `
+                <button class="btn btn-primary btn-small"
+                    onclick="syncSource(${row.source_id}, this)">
+                    Sync Website
+                </button>` : ""}
             </td>
         </tr>
     `).join("");
@@ -248,6 +257,30 @@ async function toggleSource(id, active) {
         showAlert("Status sumber diperbarui.");
     } catch (err) {
         showAlert(err.message, "error");
+    }
+}
+
+async function syncSource(id, btn) {
+    if (!confirm("Sinkronisasi konten dari website ini ke Knowledge Base?")) return;
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Syncing...";
+    try {
+        const result = await api(`/api/admin/sources/${id}/sync`, {method: "POST"});
+        if (result.status === "FAILED") {
+            showAlert(result.message, "error");
+        } else {
+            showAlert(result.message || "Sinkronisasi berhasil.");
+            // Reload sumber + dokumen + ingestion agar tabel ter-update
+            await loadSources();
+            await loadDocuments();
+            await loadIngestions();
+        }
+    } catch (err) {
+        showAlert(err.message, "error");
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
     }
 }
 
@@ -341,6 +374,59 @@ document.getElementById("pdf-form").addEventListener("submit", async event => {
         event.target.reset();
         await loadReferenceData();
         showAlert(`PDF berhasil disimpan sebagai dokumen #${result.document_id}.`);
+    } catch (err) {
+        showAlert(err.message, "error");
+    }
+});
+
+document.getElementById("excel-file").addEventListener("change", () => {
+    document.getElementById("excel-import-button").disabled = true;
+    document.getElementById("excel-summary").textContent = "File berubah. Jalankan validasi kembali.";
+});
+
+function excelFormData() {
+    const file = document.getElementById("excel-file").files[0];
+    if (!file) throw new Error("Pilih file Excel terlebih dahulu.");
+    const data = new FormData();
+    data.append("file", file);
+    return data;
+}
+
+document.getElementById("excel-preview-button").addEventListener("click", async () => {
+    const button = document.getElementById("excel-preview-button");
+    button.disabled = true;
+    try {
+        const result = await api("/api/admin/faq/preview", {method: "POST", body: excelFormData()});
+        const validRows = result.rows.map(row => `<tr><td>${ingestionBadge("COMPLETED")}</td><td>${row.row}</td><td>${escapeHtml(row.topic)}</td><td>${escapeHtml(row.number)}</td><td>${escapeHtml(row.question)}</td><td>${escapeHtml(row.answer)}</td></tr>`);
+        const errorRows = result.errors.map(row => `<tr><td><span class="badge badge-red">ERROR</span></td><td>${row.row}</td><td colspan="4">${escapeHtml(row.error)}</td></tr>`);
+        document.getElementById("excel-preview-table").innerHTML = validRows.concat(errorRows).join("");
+        document.getElementById("excel-preview-wrap").hidden = false;
+        document.getElementById("excel-summary").textContent = `${result.total_valid} baris valid, ${result.total_errors} baris error. Sheet: ${result.sheet}.`;
+        document.getElementById("excel-import-button").disabled = result.total_errors > 0 || result.total_valid === 0;
+        showAlert(result.total_errors ? "Validasi menemukan error. Perbaiki file sebelum import." : "Validasi berhasil. File siap disinkronkan.", result.total_errors ? "error" : "success");
+    } catch (err) {
+        document.getElementById("excel-import-button").disabled = true;
+        showAlert(err.message, "error");
+    } finally {
+        button.disabled = false;
+    }
+});
+
+document.getElementById("excel-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!confirm("Sinkronkan FAQ Excel ke Knowledge Base? Dokumen FAQ RSMS dengan judul yang sama akan diperbarui.")) return;
+    const data = excelFormData();
+    data.append("title", document.getElementById("excel-title").value);
+    const button = document.getElementById("excel-import-button");
+    button.disabled = true;
+    try {
+        const result = await api("/api/admin/faq/import", {method: "POST", body: data});
+        showAlert(result.message);
+        event.target.reset();
+        document.getElementById("excel-title").value = "FAQ RSMS";
+        document.getElementById("excel-preview-wrap").hidden = true;
+        document.getElementById("excel-summary").textContent = "";
+        await Promise.all([loadDocuments(), loadIngestions(), loadDashboard()]);
     } catch (err) {
         showAlert(err.message, "error");
     }

@@ -1,7 +1,9 @@
-﻿import json
+import asyncio
+import json
 import re
 from typing import Literal
 
+import httpx2 as httpx
 from openai import OpenAI
 
 from app.core.config import settings
@@ -65,6 +67,79 @@ Balas HANYA JSON valid tanpa Markdown:
 """
 
 
+def try_deterministic_kb_route(message: str) -> tuple[str, str | None] | None:
+    """Cek keyword → (category_code, title_keyword) tanpa panggil LLM.
+    title_keyword digunakan untuk filter dokumen spesifik dalam kategori.
+    Mengembalikan tuple (category_code, title_keyword) jika match, None jika tidak.
+    """
+    q = message.lower().strip()
+
+    # BPJS umum saja. Pertanyaan spesifik yang mengandung BPJS/JKN (misalnya
+    # persyaratan, rujukan, atau layanan) harus masuk semantic retrieval agar
+    # chunk FAQ Excel yang tepat dapat dipilih, bukan selalu dokumen BPJS lama.
+    if re.fullmatch(
+        r"(info(?:rmasi)?\s+)?(?:tentang\s+)?(?:bpjs|bpjs\s+kesehatan|jaminan\s+kesehatan)(?:\s+di\s+(?:rsms|margono))?\??",
+        q,
+    ):
+        return ("BPJS", None)
+
+    # Explicit outpatient context must precede visiting-hours rules.
+    if re.search(r"\b(rawat\s+jalan|poliklinik|poli)\b", q) and re.search(r"\b(jam|waktu|buka|tutup)\b", q):
+        return ("JAM_PELAYANAN", "poliklinik")
+
+    # Jam besuk / kunjungan rawat inap
+    if re.search(r"\b(jam\s*besuk|jam\s*kunjung|waktu\s*kunjung|besuk\s*pasien|kunjung\s*rawat\s*inap)\b", q):
+        return ("JAM_PELAYANAN", "besuk")
+
+    # Jam IGD — diperiksa SEBELUM rule poliklinik karena "jam layanan IGD"
+    # secara tidak sengaja juga cocok dengan regex poliklinik yang longgar.
+    # Hanya pertanyaan waktu/jam IGD yang diarahkan ke dokumen IGD; pertanyaan
+    # IGD lainnya (mis. FAQ) tetap masuk keyword search agar topik FAQ terpilih.
+    if re.search(r"\b(igd|instalasi\s*gawat\s*durat|gawat\s*durat)\b", q) and \
+       re.search(r"\b(jam|waktu|buka|tutup|operasional|layanan|24)\b", q):
+        return ("INFO_RS", "igd")
+
+    # Jam operasional / jam layanan poliklinik / rawat jalan.
+    # Akhiran (poliklinik|rawat jalan|...) WAJIB hadir, bukan opsional,
+    # supaya "jam layanan IGD" tidak ikut cocok hanya karena "jam layanan".
+    if re.search(r"\b(jam\s*(operasional|layanan|buka|tutup)\s*(poliklinik|rawat\s*jalan|rs|rumah\s*sakit)|poliklinik\s*(buka|tutup|jam)|rawat\s*jalan\s*(jam|buka|tutup)|jam\s*rawat\s*jalan|jam\s*poli)\b", q):
+        return ("JAM_PELAYANAN", "poliklinik")
+
+    # Poliklinik / layanan poli (tanpa penyebutan jam) — HANYA untuk pertanyaan
+    # umum yang eksplisit menanyakan poli/rawat jalan secara umum.
+    # Pertanyaan spesifik (jadwal poli/klinik/spesialis) sengaja TIDAK dirouting
+    # di sini agar masuk RAG path dan vector search menemukan chunk yang tepat
+    # (mis. doc "Jadwal Dokter RSMS" dengan 15 chunk jadwal per klinik).
+    if re.search(r"^(poli(klinik)?|rawat jalan|layanan rawat jalan)\??$", q):
+        return ("JAM_PELAYANAN", "poliklinik")
+
+    # Jam loket pendaftaran (berbeda dari cara/pendaftaran online).
+    if re.search(r"\b(loket\s*pendaftaran|jam\s*pendaftaran|pendaftaran\s*(buka|tutup))\b", q):
+        return ("JAM_PELAYANAN", "pendaftaran")
+
+    # Pendaftaran online (tanpa kata bpjs)
+    if re.search(r"\b(daftar\s*online|pendaftaran\s*online|cara\s*daftar|registrasi\s*online|daftar\s*rumah\s*sakit|bagaimana\s*cara\s*mendaftar)\b", q):
+        return ("PENDAFTARAN_ONLINE", None)
+
+    # Jadwal dokter / jadwal klinik → INFO_RS jadwal dokter (doc 14, 15 chunk dari website)
+    if re.search(r"\b(jadwal\s*(dokter|klinik|poli|spesialis)|dokter\s*(hari\s*ini|besok|jadwal)|daftar\s*dokter)\b", q):
+        return ("INFO_RS", "jadwal dokter")
+
+    # Parkir
+    if re.search(r"\b(parkir|tempat\s*parkir|area\s*parkir|tarif\s*parkir)\b", q):
+        return ("INFO_RS", "parkir")
+
+    # Lokasi / alamat rumah sakit (title_keyword spesifik agar tidak ambil semua INFO_RS).
+    # "di mana" harus ber_spasi_ eksplisit; gabungan informal "dimana" terlalu umum
+    # (muncul di banyak pertanyaan non-lokasi, mis. "Dimana saya bisa mengetahui tarif").
+    if re.search(r"\b(lokasi|alamat|peta|maps)\b", q) or (
+        re.search(r"\bdi\s+mana\b", q) and re.search(r"\b(rumah\s*sakit|rs|rsms|margono)\b", q)
+    ):
+        return ("INFO_RS", "lokasi")
+
+    return None
+
+
 def _contains_emergency_keyword(message: str) -> bool:
     pattern = (
         r"\b(nyeri dada|sesak berat|sulit bernapas|pingsan|tidak sadar|"
@@ -99,13 +174,36 @@ def _parse_router_response(content: str) -> RouteIntent:
     return intent  # type: ignore[return-value]
 
 
-def classify_intent(message: str) -> RouteIntent:
+def _call_router_sync(message: str) -> RouteIntent:
+    # margin +1s, max_retries=0 — lihat alasan di ChatService
+    client = OpenAI(
+        base_url=settings.router_base_url,
+        api_key=settings.router_api_key,
+        timeout=httpx.Timeout(settings.timeout_intent_s + 1.0, connect=1.0),
+        max_retries=0,
+    )
+
+    response = client.chat.completions.create(
+        model=settings.router_model,
+        messages=[
+            {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
+            {"role": "user", "content": message},
+        ],
+        temperature=0,
+        max_tokens=100,
+    )
+
+    content = response.choices[0].message.content or ""
+    return _parse_router_response(content)
+
+
+async def classify_intent(message: str) -> RouteIntent:
     """
     Prioritas keselamatan:
     1. Keyword emergency deterministik.
     2. Keyword medical advice deterministik.
-    3. SmartDev JSON router.
-    4. Fallback ke KNOWLEDGE_BASE bila gateway router gagal.
+    3. SmartDev JSON router (dengan timeout keras).
+    4. Fallback ke KNOWLEDGE_BASE bila gateway router gagal/timeout.
     """
     if _contains_emergency_keyword(message):
         return "EMERGENCY"
@@ -114,49 +212,29 @@ def classify_intent(message: str) -> RouteIntent:
         return "MEDICAL_ADVICE"
 
     try:
-        client = OpenAI(
-            base_url=settings.router_base_url,
-            api_key=settings.router_api_key,
+        return await asyncio.wait_for(
+            asyncio.to_thread(_call_router_sync, message),
+            timeout=settings.timeout_intent_s,
         )
-
-        response = client.chat.completions.create(
-            model=settings.router_model,
-            messages=[
-                {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
-                {"role": "user", "content": message},
-            ],
-            temperature=0,
-            max_tokens=100,
-        )
-
-        content = response.choices[0].message.content or ""
-        return _parse_router_response(content)
-
-    except Exception:
+    except (asyncio.TimeoutError, Exception):
         # Agar pertanyaan KB tetap dapat berjalan bila router gateway bermasalah.
         return "KNOWLEDGE_BASE"
 
 
-def route_answer(message: str) -> dict[str, str] | None:
-    """
-    Menghasilkan respons langsung untuk route non-RAG.
-    Jika hasilnya None, lanjut ke RAG Knowledge Base.
-    """
-    intent = classify_intent(message)
-
+def answer_for_intent(intent: RouteIntent) -> dict[str, str] | None:
+    """Menghasilkan respons langsung untuk intent non-RAG yang sudah diketahui."""
     answers = {
         "EMERGENCY": EMERGENCY_ANSWER,
         "MEDICAL_ADVICE": MEDICAL_ADVICE_ANSWER,
         "DYNAMIC_DATA": DYNAMIC_DATA_ANSWER,
         "OUT_OF_SCOPE": OUT_OF_SCOPE_ANSWER,
     }
-
     answer = answers.get(intent)
-
     if answer is None:
         return None
+    return {"intent": intent, "answer": answer}
 
-    return {
-        "intent": intent,
-        "answer": answer,
-    }
+
+def route_answer(message: str) -> dict[str, str] | None:
+    """Kompatibilitas untuk pemanggil lama: klasifikasi lalu route satu kali."""
+    return answer_for_intent(classify_intent(message))

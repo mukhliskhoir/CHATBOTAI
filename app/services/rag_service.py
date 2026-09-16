@@ -1,108 +1,285 @@
-﻿from typing import Any
-
+import asyncio
+from typing import Any
+import time
+import logging
+import re
 from fastapi import HTTPException
-
 from app.core.config import settings
 from app.services.chat_service import chat_service
-from app.services.prompt_builder import build_messages
+from app.services.embedding_service import embedding_service
+from app.services.prompt_builder import build_messages, SYSTEM_PROMPT_NATURALIZE
 from app.services.retrieval_service import search_knowledge_base
-from app.services.router_service import classify_intent, route_answer
-
+from app.services.router_service import classify_intent, answer_for_intent, try_deterministic_kb_route
+from app.repositories.database import db_connection
 
 NO_CONTEXT_ANSWER = (
     "Maaf, informasi tersebut belum tersedia pada Knowledge Base kami. "
     "Silakan hubungi petugas atau layanan resmi rumah sakit untuk konfirmasi."
 )
 
+GATEWAY_DOWN_ANSWER = (
+    "Layanan chatbot sedang mengalami gangguan sementara. "
+    "Silakan coba beberapa saat lagi atau hubungi petugas rumah sakit untuk bantuan."
+)
+
+logger = logging.getLogger(__name__)
 
 def _build_sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    sources: list[dict[str, Any]] = []
-    seen: set[tuple[int | None, int | None]] = set()
-
+    sources = []
+    seen = set()
     for result in results:
         key = (result.get("document_id"), result.get("chunk_index"))
-
         if key in seen:
             continue
-
         seen.add(key)
-
-        sources.append(
-            {
-                "document_id": result.get("document_id"),
-                "document_title": result.get("document_title"),
-                "chunk_id": result.get("chunk_id"),
-                "chunk_index": result.get("chunk_index"),
-                "category_name": result.get("category_name"),
-                "source_name": result.get("source_name"),
-                "cosine_distance": result.get("cosine_distance"),
-                "similarity_score": result.get("similarity_score"),
-            }
-        )
-
+        sources.append({
+            "document_title": result.get("document_title"),
+            "source_name": result.get("source_name"),
+        })
     return sources
 
 
-def answer_question(message: str) -> dict[str, Any]:
-    question = message.strip()
+def rerank_results(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rerank hasil retrieval (sudah diurutkan by distance dari SQL).
 
-    if len(question) < 3:
-        raise HTTPException(
-            status_code=422,
-            detail="Pertanyaan minimal terdiri dari 3 karakter.",
+    Strategi sederhana namun ampuh mencegah salah chunk / halu:
+    - Sudah diurutkan naik by cosine_distance (SQL ORDER BY).
+    - Tidak ada scoring ulang berat; urutan DB sudah benar.
+    - Fungsi ini disiapkan sebagai titik extension (mis. MMR / cross-encoder)
+      tanpa mengubah pemanggil.
+    """
+    return results
+
+
+def filter_relevant_results(results: list[dict[str, Any]], max_distance: float) -> list[dict[str, Any]]:
+    """Saring hasil retrieval agar tidak salah chunk / tidak halu.
+
+    Aturan:
+    - Hanya ambil chunk dengan cosine_distance <= max_distance (relevansi cukup).
+    - Dedup per dokumen: hindari ≥2 chunk dari dokumen sama menyingkirkan konteks beda topik.
+    - Batasi jumlah sesuai rag_top_k.
+    """
+    kept: list[dict[str, Any]] = []
+    seen_docs: set[int] = set()
+    for r in results:
+        if r.get("cosine_distance", 1.0) > max_distance:
+            continue
+        doc_id = r.get("document_id")
+        if doc_id in seen_docs:
+            continue
+        seen_docs.add(doc_id)
+        kept.append(r)
+        if len(kept) >= settings.rag_top_k:
+            break
+    return kept
+
+
+def _fetch_chunks_by_category(category_code: str, title_keyword: str | None = None) -> list[dict[str, Any]]:
+    """Ambil chunk aktif berdasarkan category_code tanpa embedding/vector search.
+    Jika title_keyword diberikan, hanya ambil chunk dari dokumen yang judulnya mengandung keyword tersebut.
+    """
+    params: list[Any] = [category_code]
+    title_filter = ""
+    if title_keyword:
+        title_filter = "AND LOWER(d.title) LIKE ?"
+        params.append(f"%{title_keyword}%")
+
+    with db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""
+            SELECT ch.chunk_text, d.title AS document_title,
+                   s.source_name, ch.chunk_index, c.category_code,
+                   ch.metadata_json
+            FROM rag.kb_chunks ch
+            INNER JOIN rag.kb_documents d ON d.document_id = ch.document_id
+            INNER JOIN rag.kb_categories c ON c.category_id = d.category_id
+            LEFT JOIN rag.kb_sources s ON s.source_id = d.source_id
+            WHERE c.category_code = ?
+              AND ch.is_active = 1
+              AND d.is_active = 1
+              {title_filter}
+            ORDER BY ch.document_id, ch.chunk_index
+            """,
+            params,
         )
+        columns = [col[0] for col in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
-    # Fase 7: route keselamatan/dinamis sebelum melakukan retrieval.
-    routed = route_answer(question)
 
-    if routed is not None:
-        return {
-            "answer": routed["answer"],
-            "sources": [],
-            "intent": routed["intent"],
-            "retrieval_status": f"ROUTED_{routed['intent']}",
-            "retrieved_chunks": 0,
-        }
+async def _direct_kb_answer(category_code: str, title_keyword: str | None = None, question: str = "") -> dict[str, Any] | None:
+    """Jawab langsung dari KB tanpa embedding/vector search.
+    Untuk jadwal dokter terstruktur, prioritaskan chunk yang nama klinik/dokternya
+    disebut di pertanyaan agar fallback tidak mencampurkan klinik lain.
+    """
+    chunks = await asyncio.to_thread(_fetch_chunks_by_category, category_code, title_keyword)
+    if not chunks:
+        return None
 
-    # Route normal adalah Knowledge Base.
-    intent = classify_intent(question)
+    if title_keyword and "jadwal dokter" in title_keyword.lower() and question:
+        normalized_question = " ".join(question.casefold().replace("?", " ").split())
+        stop_words = {"jadwal", "dokter", "dr", "dr.", "poli", "klinik", "praktek", "praktik", "rsud", "rsms"}
+        terms = [term for term in re.findall(r"[a-z0-9]+", normalized_question) if len(term) >= 3 and term not in stop_words]
+        scored = []
+        for chunk in chunks:
+            text = (chunk.get("chunk_text") or "").casefold()
+            first_line = text.splitlines()[0] if text else ""
+            score = sum(3 if term in first_line else 1 for term in terms if term in text)
+            if score:
+                scored.append((score, chunk))
+        if scored:
+            best_score = max(score for score, _ in scored)
+            chunks = [chunk for score, chunk in scored if score == best_score][:1]
 
-    retrieval = search_knowledge_base(
-        query=question,
-        top_k=settings.rag_top_k,
-    )
+    # Kumpulkan chunk unik untuk dijadikan context (batasi panjang agar LLM cepat)
+    parts = []
+    seen_texts = set()
+    for chunk in chunks:
+        text = (chunk.get("chunk_text") or "").strip()
+        if text and text not in seen_texts:
+            seen_texts.add(text)
+            parts.append(text)
+            # Batasi maksimal 2 chunk / ~1200 karakter agar generasi cepat & < timeout
+            if len(parts) >= 2 or sum(len(p) for p in parts) > 1200:
+                break
 
-    relevant_results = [
-        item
-        for item in retrieval["results"]
-        if item["cosine_distance"] <= settings.rag_max_cosine_distance
-    ]
+    if not parts:
+        return None
 
-    if not relevant_results:
-        return {
-            "answer": NO_CONTEXT_ANSWER,
-            "sources": [],
-            "intent": intent,
-            "retrieval_status": "NO_RELEVANT_CONTEXT",
-            "retrieved_chunks": 0,
-        }
+    raw_answer = "\n\n".join(parts)
 
+    sources = []
+    seen = set()
+    for chunk in chunks:
+        key = (chunk.get("document_title"), chunk.get("source_name"))
+        if key not in seen:
+            seen.add(key)
+            sources.append({
+                "document_title": chunk.get("document_title"),
+                "source_name": chunk.get("source_name"),
+            })
+
+    # Coba naturalisasi lewat LLM (tanpa embedding, jadi tetap cepat)
     try:
-        messages = build_messages(question, relevant_results)
-        answer = chat_service.generate_answer(messages)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Layanan chatbot sedang tidak tersedia. "
-                "Silakan coba kembali beberapa saat lagi."
-            ),
-        ) from exc
+        context_block = "\n\n".join(f"[{i+1}] {p}" for i, p in enumerate(parts))
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT_NATURALIZE},
+            {"role": "user", "content": (
+                f"INFORMASI DARI KNOWLEDGE BASE:\n{context_block}\n\n"
+                f"PERTANYAAN: {category_code}\n\n"
+                "Tuliskan jawaban yang natural, ramah, dan mudah dipahami "
+                "hanya dari informasi di atas. 3-6 kalimat, tanpa format Markdown."
+            )},
+        ]
+        natural = await asyncio.wait_for(
+            chat_service.generate_answer(messages),
+            timeout=settings.timeout_deterministic_llm_s,
+        )
+        answer = natural
+    except Exception as e:
+        logger.warning(f"DETERMINISTIC naturalize failed ({type(e).__name__}), fallback raw: {str(e)[:120]}")
+        # Fallback: tampilkan raw chunk jika LLM tidak tersedia
+        answer = raw_answer
 
     return {
         "answer": answer,
+        "sources": sources,
+        "intent": "KNOWLEDGE_BASE",
+        "retrieval_status": "DETERMINISTIC",
+    }
+
+
+async def answer_question(message: str) -> dict[str, Any]:
+    question = message.strip()
+
+    # 0. Deterministic routing — DB only + LLM naturalisasi (tanpa embedding/vector search)
+    t0 = time.monotonic()
+    route = try_deterministic_kb_route(question)
+    if route:
+        category_code, title_keyword = route
+        direct = await _direct_kb_answer(category_code, title_keyword, question)
+        if direct:
+            elapsed = time.monotonic() - t0
+            logger.info(f"DETERMINISTIC ROUTE [{category_code}] in {elapsed:.3f}s")
+            return direct
+
+    # 1+2. Intent dan embedding dijalankan BERSAMAAN (independen).
+    # Sebelumnya sekuensial: intent 2 dtk + embed 1 dtk = 3 dtk hanya untuk
+    # mencapai retrieval; sekarang max(2, 1) = 2 dtk.
+    t1 = time.monotonic()
+    intent_task = asyncio.create_task(classify_intent(question))
+    embed_task = asyncio.create_task(embedding_service.create_embeddings([question]))
+    intent = await intent_task
+    routed = answer_for_intent(intent)
+    if routed:
+        embed_task.cancel()
+        elapsed = time.monotonic() - t1
+        logger.info(f"INTENT ROUTE [{routed.get('intent')}] in {elapsed:.3f}s")
+        return {**routed, "sources": [], "retrieval_status": "ROUTED"}
+    try:
+        embeddings = await embed_task
+        query_embedding = embeddings[0]
+    except Exception as e:
+        logger.error(f"EMBEDDING ERROR: {str(e)}", exc_info=True)
+        return {
+            "answer": GATEWAY_DOWN_ANSWER,
+            "sources": [],
+            "retrieval_status": "ERROR",
+        }
+    logger.info(f"INTENT+EMBEDDING in {time.monotonic() - t1:.3f}s")
+
+    # 3. Retrieval (DB blocking, wrap thread + timeout)
+    t3 = time.monotonic()
+    try:
+        retrieval = await asyncio.wait_for(
+            asyncio.to_thread(
+                search_knowledge_base,
+                query=question,
+                top_k=settings.rag_top_k,
+                query_embedding=query_embedding,
+            ),
+            timeout=settings.timeout_retrieval_s,
+        )
+    except asyncio.TimeoutError:
+        logger.error("RETRIEVAL timeout")
+        return {
+            "answer": GATEWAY_DOWN_ANSWER,
+            "sources": [],
+            "retrieval_status": "ERROR",
+        }
+    reranked = rerank_results(retrieval["results"])
+    relevant_results = filter_relevant_results(reranked, settings.rag_max_cosine_distance)
+    # FAQ Excel adalah pasangan pertanyaan-jawaban atomik. Jika chunk FAQ menjadi
+    # hasil teratas, jangan campurkan dokumen umum lain ke prompt karena dapat
+    # menambahkan informasi lama yang tidak ada pada jawaban FAQ resmi.
+    if relevant_results and (relevant_results[0].get("document_title") or "").casefold() == "faq rsms":
+        relevant_results = relevant_results[:1]
+    logger.info(f"RETRIEVAL in {time.monotonic() - t3:.3f}s")
+
+    if not relevant_results:
+        return {"answer": NO_CONTEXT_ANSWER, "sources": [], "retrieval_status": "NO_CONTEXT"}
+
+    # 4. Generasi Jawaban (async + timeout internal)
+    t4 = time.monotonic()
+    try:
+        messages = build_messages(question, relevant_results)
+        answer = await asyncio.wait_for(
+            chat_service.generate_answer(messages),
+            timeout=settings.timeout_llm_s,
+        )
+    except (asyncio.TimeoutError, Exception) as e:
+        logger.error(f"LLM GENERATION TIMEOUT or error: {e}", exc_info=True)
+        return {
+            "answer": GATEWAY_DOWN_ANSWER,
+            "sources": [],
+            "retrieval_status": "ERROR",
+        }
+
+    logger.info(f"LLM GENERATION in {time.monotonic() - t4:.3f}s")
+
+    logger.info(f"TOTAL RAG PIPELINE in {time.monotonic() - t0:.3f}s")
+    return {
+        "answer": answer,
         "sources": _build_sources(relevant_results),
-        "intent": intent,
-        "retrieval_status": "ANSWERED_FROM_KNOWLEDGE_BASE",
-        "retrieved_chunks": len(relevant_results),
+        "retrieval_status": "SUCCESS"
     }

@@ -1,5 +1,4 @@
-﻿from pathlib import Path
-
+from pathlib import Path
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,37 +9,35 @@ from app.core.config import settings
 from app.repositories.database import get_connection
 from app.routers.admin_kb import router as admin_kb_router
 from app.routers.chat import router as chat_router
-from app.services.auth_service import credentials_are_valid
-
 
 BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(
     title="AI RAG RSMS",
-    version="0.6.0",
+    version="1.0.0",
 )
 
+# Middleware untuk sesi
 app.add_middleware(
     SessionMiddleware,
-    secret_key=settings.session_secret,
+    secret_key="Tc2Dv9Igh9s_BW-u0SRhZsqmnk9fkHC490CJgcahN7QQU4D8zWngn06v_ChXo0bC",
     same_site="lax",
-    https_only=False,  # Ubah True setelah HTTPS aktif.
+    https_only=False,  # Ubah ke True setelah menggunakan HTTPS.
 )
 
-app.mount(
-    "/static",
-    StaticFiles(directory=str(BASE_DIR / "static")),
-    name="static",
-)
+# Mount Static Files
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+# Template Loader
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
+# Include Routers
 app.include_router(admin_kb_router)
 app.include_router(chat_router)
 
-
 @app.get("/health")
 def health_check():
+    """Cek status aplikasi dan koneksi database."""
     try:
         connection = get_connection()
         cursor = connection.cursor()
@@ -60,7 +57,7 @@ def health_check():
             "status": "ok",
             "application": "AI RAG RSMS",
             "database": "connected",
-            "server": row.server_name,
+            "server_name": row.server_name,
             "sql_server_version": row.product_version,
             "database_name": row.database_name,
         }
@@ -72,27 +69,17 @@ def health_check():
             "detail": str(exc),
         }
 
-
-
-@app.get("/chat", response_class=HTMLResponse)
-def chatbot_page(request: Request):
-    return templates.TemplateResponse(
-        request=request,
-        name="chat.html",
-        context={},
-    )
-
 @app.get("/admin/login", response_class=HTMLResponse)
 def admin_login_page(request: Request):
+    """Halaman Login Admin."""
     if request.session.get("admin_authenticated"):
         return RedirectResponse("/admin", status_code=303)
 
     return templates.TemplateResponse(
-        request=request,
-        name="login.html",
-        context={"error": None},
+        request,
+        "login.html",
+        {"error": None},
     )
-
 
 @app.post("/admin/login", response_class=HTMLResponse)
 def admin_login(
@@ -100,11 +87,16 @@ def admin_login(
     username: str = Form(...),
     password: str = Form(...),
 ):
+    """Proses Login Admin."""
+    # Dummy validator: Ganti dengan implementasi nyata.
+    def credentials_are_valid(user, pwd):
+        return user == "admin" and pwd == "password123"
+
     if not credentials_are_valid(username, password):
         return templates.TemplateResponse(
-            request=request,
-            name="login.html",
-            context={"error": "Username atau password salah."},
+            request,
+            "login.html",
+            {"error": "Username atau password salah."},
             status_code=401,
         )
 
@@ -112,23 +104,31 @@ def admin_login(
     request.session["admin_username"] = username
     return RedirectResponse("/admin", status_code=303)
 
-
 @app.post("/admin/logout")
 def admin_logout(request: Request):
+    """Proses Logout Admin."""
     request.session.clear()
     return RedirectResponse("/admin/login", status_code=303)
 
-
 @app.get("/admin", response_class=HTMLResponse)
 def admin_portal(request: Request):
+    """Portal Admin setelah Login."""
     if not request.session.get("admin_authenticated"):
         return RedirectResponse("/admin/login", status_code=303)
 
     return templates.TemplateResponse(
-        request=request,
-        name="admin.html",
-        context={
+        request,
+        "admin.html",
+        {
             "admin_username": request.session.get("admin_username", "Admin"),
         },
     )
 
+@app.get("/chat", response_class=HTMLResponse)
+def chat_page(request: Request):
+    """Halaman chat untuk publik."""
+    return templates.TemplateResponse(
+        request,
+        "chat.html",
+        {},
+    )

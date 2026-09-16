@@ -1,5 +1,4 @@
-﻿from pathlib import Path
-
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,14 +34,22 @@ class Settings(BaseSettings):
     chunk_overlap_chars: int = 250
 
     # RAG Retrieval
-    rag_top_k: int = 5
-    rag_max_cosine_distance: float = 0.35
+    rag_top_k: int = 3
+    rag_max_cosine_distance: float = 0.30
 
     # SmartDev Chat
     chat_temperature: float = 0.2
-    chat_max_tokens: int = 500
+    chat_max_tokens: int = 200
 
-    # Fase 9 — Guardrail, rate limit, dan audit
+    # Timeout bertingkat (detik). Total = deadline keras endpoint.
+    timeout_intent_s: float = 2.0
+    timeout_embedding_s: float = 3.0
+    timeout_retrieval_s: float = 1.0
+    timeout_llm_s: float = 7.0
+    timeout_deterministic_llm_s: float = 2.5
+    timeout_total_s: float = 10.0
+
+    # Guardrail, Rate Limit, dan Audit
     chat_rate_limit_requests: int = 20
     chat_rate_limit_window_seconds: int = 60
     chat_max_message_length: int = 2000
@@ -61,7 +68,7 @@ class Settings(BaseSettings):
         path = Path(self.upload_dir)
 
         if not path.is_absolute():
-            project_root = Path(__file__).resolve().parents[2]
+            project_root = Path(__file__).resolve().parents[1]
             path = project_root / path
 
         path.mkdir(parents=True, exist_ok=True)

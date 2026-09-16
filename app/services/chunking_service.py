@@ -1,4 +1,4 @@
-﻿import re
+import re
 from dataclasses import dataclass
 
 from app.core.config import settings
@@ -117,6 +117,16 @@ def chunk_text(
         # Hindari awalan spasi/newline.
         while next_start < source_length and source[next_start].isspace():
             next_start += 1
+
+        # Jika overlap mendarat di tengah kata (karakter sebelumnya bukan
+        # spasi/newline), mundur ke awal kata tersebut agar chunk berikutnya
+        # tidak dimulai dari potongan kata (mis. "wa Tengah" alih-alih "Jawa Tengah").
+        if 0 < next_start < source_length and not source[next_start - 1].isspace():
+            word_start = next_start
+            while word_start > start and not source[word_start - 1].isspace():
+                word_start -= 1
+            if word_start > start:
+                next_start = word_start
 
         start = next_start
 

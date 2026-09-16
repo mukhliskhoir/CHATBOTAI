@@ -39,6 +39,21 @@ body {
     border-radius: 14px;
 }
 
+.header-title {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+}
+
+.header-logo {
+    width: 64px;
+    height: 64px;
+    flex: 0 0 64px;
+    object-fit: contain;
+    border-radius: 10px;
+}
+
 .eyebrow {
     margin: 0 0 6px;
     color: var(--primary);

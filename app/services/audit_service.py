@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 from typing import Any
 
 from app.core.config import settings
