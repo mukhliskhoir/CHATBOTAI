@@ -4,6 +4,12 @@ const messages = document.getElementById("messages");
 const sendButton = document.getElementById("sendButton");
 const newChatButton = document.getElementById("newChatButton");
 
+const GREETING = `Halo, saya DARA. Saya siap membantu Anda menemukan informasi layanan RS Margono.
+
+Anda dapat bertanya tentang jam pelayanan, pendaftaran online maupun rawat jalan, jadwal dokter dan poliklinik, layanan BPJS, lokasi rumah sakit, parkir, jam kunjung pasien, IGD, tarif pelayanan, serta kanal pengaduan.
+
+Silakan tuliskan pertanyaan Anda dengan singkat dan jelas.`;
+
 function scrollToBottom() {
     messages.scrollTop = messages.scrollHeight;
 }
@@ -14,7 +20,14 @@ function appendMessage(role, content, sources = []) {
 
     const label = document.createElement("div");
     label.className = "message-label";
-    label.textContent = role === "user" ? "Anda" : "Asisten RSMS";
+    if (role === "user") {
+        label.textContent = "Anda";
+    } else {
+        label.textContent = "DARA";
+        const detail = document.createElement("span");
+        detail.textContent = "Asisten Informasi RSMS";
+        label.append(detail);
+    }
 
     const body = document.createElement("div");
     body.className = "message-content";
@@ -27,14 +40,19 @@ function appendMessage(role, content, sources = []) {
         sourceBox.className = "sources";
 
         const title = document.createElement("strong");
-        title.textContent = "Sumber Knowledge Base:";
+        title.textContent = "Sumber informasi";
         sourceBox.append(title);
 
-        const list = document.createElement("ul");
+        const list = document.createElement("div");
+        list.className = "source-list";
+        const uniqueSources = [...new Set(
+            sources.map((source) => source.document_title || "Dokumen RSMS")
+        )];
 
-        sources.forEach((source) => {
-            const item = document.createElement("li");
-            item.textContent = source.document_title || "Dokumen Knowledge Base";
+        uniqueSources.forEach((sourceTitle) => {
+            const item = document.createElement("span");
+            item.className = "source-item";
+            item.textContent = sourceTitle;
             list.append(item);
         });
 
@@ -48,12 +66,21 @@ function appendMessage(role, content, sources = []) {
     return article;
 }
 
+function appendTypingMessage() {
+    const article = appendMessage("assistant", "");
+    article.classList.add("typing-message");
+    article.setAttribute("role", "status");
+    article.setAttribute("aria-label", "DARA sedang mencari informasi");
+
+    const body = article.querySelector(".message-content");
+    body.innerHTML = '<span class="typing-indicator" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">DARA sedang mencari informasi...</span>';
+    return article;
+}
+
 function resetConversation() {
     messages.innerHTML = "";
-    appendMessage(
-        "assistant",
-        "Halo, saya Asisten Informasi RSMS. Silakan tanyakan informasi seperti jam layanan, pendaftaran, lokasi, parkir, atau ketentuan kunjungan."
-    );
+    appendMessage("assistant", GREETING);
+    input.value = "";
     input.focus();
 }
 
@@ -71,7 +98,7 @@ form.addEventListener("submit", async (event) => {
     input.disabled = true;
     sendButton.disabled = true;
 
-    const loadingMessage = appendMessage("assistant", "Sedang menyiapkan jawaban...");
+    const loadingMessage = appendTypingMessage();
 
     try {
         const response = await fetch("/api/chat", {
@@ -99,7 +126,7 @@ form.addEventListener("submit", async (event) => {
         loadingMessage.remove();
         appendMessage(
             "assistant",
-            "Maaf, layanan chatbot sedang mengalami kendala. Silakan coba kembali beberapa saat lagi."
+            "Maaf, DARA sedang mengalami kendala untuk memproses pertanyaan Anda. Silakan coba kembali beberapa saat lagi. Informasi umum seperti jam pelayanan, pendaftaran, lokasi, dan jadwal dokter tetap dapat Anda tanyakan."
         );
         console.error(error);
     } finally {

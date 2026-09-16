@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Asisten Informasi RSMS</title>
-    <link rel="stylesheet" href="/static/css/chat.css?v=20260910-3">
+    <title>DARA | Asisten Informasi RS Margono</title>
+    <link rel="stylesheet" href="/static/css/chat.css?v=20260916-1">
 </head>
 <body>
     <main class="chat-shell">
@@ -13,8 +13,9 @@
                 <img src="/static/img/logo.jpeg" alt="Logo RSUD Prof. Dr. Margono Soekarjo" class="header-logo">
                 <div>
                     <p class="eyebrow">RSUD Prof. Dr. Margono Soekarjo</p>
-                    <h1>DARA (Digital Assistance RS Margono)</h1>
-                    <p class="subtitle">Asisten informasi layanan rumah sakit berbasis Knowledge Base.</p>
+                    <h1>DARA</h1>
+                    <p class="assistant-name">Digital Assistant RS Margono</p>
+                    <p class="subtitle"><span class="status-dot" aria-hidden="true"></span> Siap membantu informasi layanan RSMS</p>
                 </div>
             </div>
             <button id="newChatButton" class="secondary-button" type="button">
@@ -28,13 +29,14 @@
             Untuk kondisi darurat, segera datang ke IGD atau hubungi layanan darurat.
         </section>
 
-        <section id="messages" class="messages" aria-live="polite">
+        <section id="messages" class="messages" aria-live="polite" aria-relevant="additions text" aria-label="Percakapan dengan DARA">
             <article class="message assistant-message">
-                <div class="message-label">Asisten RSMS</div>
-                <div class="message-content">
-                    Halo, saya DARA, Asisten Informasi RSMS. Silakan tanyakan informasi
-                    seperti jam layanan, pendaftaran, lokasi, parkir, atau ketentuan kunjungan.
-                </div>
+                <div class="message-label">DARA <span>Asisten Informasi RSMS</span></div>
+                <div class="message-content">Halo, saya DARA. Saya siap membantu Anda menemukan informasi layanan RS Margono.
+
+Anda dapat bertanya tentang jam pelayanan, pendaftaran online maupun rawat jalan, jadwal dokter dan poliklinik, layanan BPJS, lokasi rumah sakit, parkir, jam kunjung pasien, IGD, tarif pelayanan, serta kanal pengaduan.
+
+Silakan tuliskan pertanyaan Anda dengan singkat dan jelas.</div>
             </article>
         </section>
 
@@ -44,13 +46,15 @@
                 id="messageInput"
                 rows="2"
                 maxlength="2000"
-                placeholder="Contoh: Kapan jam besuk pasien rawat inap?"
+                placeholder="Tanyakan informasi RSMS..."
+                aria-describedby="inputHelp"
                 required
             ></textarea>
-            <button id="sendButton" type="submit">Kirim</button>
+            <button id="sendButton" type="submit" aria-label="Kirim pertanyaan ke DARA">Kirim</button>
         </form>
+        <p id="inputHelp" class="input-help">Tekan Enter untuk mengirim, Shift + Enter untuk baris baru.</p>
     </main>
 
-    <script src="/static/js/chat.js"></script>
+    <script src="/static/js/chat.js?v=20260916-1"></script>
 </body>
 </html>
