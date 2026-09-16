@@ -32,6 +32,11 @@ const QUESTION_WORDS = new Set([
 ]);
 const NAME_SKIPPED = "__skipped__";
 
+// Halaman selalu dimulai dari greeting yang meminta nama opsional. Bersihkan
+// state lama (termasuk __skipped__) agar refresh tidak membuat UI dan state
+// berbeda: UI meminta nama tetapi pesan nama malah dikirim ke backend.
+sessionStorage.removeItem(NAME_STORAGE_KEY);
+
 function scrollToBottom() {
     messages.scrollTop = messages.scrollHeight;
 }

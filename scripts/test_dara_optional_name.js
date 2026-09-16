@@ -7,7 +7,14 @@ const start = source.indexOf("const NAME_STORAGE_KEY");
 const end = source.indexOf("function appendMessage");
 if (start < 0 || end < 0) throw new Error("Blok parser nama tidak ditemukan");
 
-const context = {};
+const memory = new Map();
+const context = {
+    sessionStorage: {
+        getItem: (key) => memory.has(key) ? memory.get(key) : null,
+        setItem: (key, value) => memory.set(key, String(value)),
+        removeItem: (key) => memory.delete(key),
+    },
+};
 vm.createContext(context);
 vm.runInContext(
     source.slice(start, end) +
@@ -42,8 +49,12 @@ if (!context.SKIP_NAME_PATTERN.test("tidak perlu")) {
 if (!(source.indexOf("handleOptionalName(message)") < source.indexOf("fetch(\"/api/chat\""))) {
     throw new Error("Nama harus diproses sebelum request API");
 }
-if (!source.includes("sessionStorage.removeItem(NAME_STORAGE_KEY)")) {
-    throw new Error("Percakapan Baru harus menghapus nama sesi");
+const resetOccurrences = (source.match(/sessionStorage\.removeItem\(NAME_STORAGE_KEY\)/g) || []).length;
+if (resetOccurrences < 2) {
+    throw new Error(
+        "State nama harus dihapus saat halaman mulai dan saat Percakapan Baru; " +
+        `ditemukan ${resetOccurrences} reset`
+    );
 }
 
 console.log("Semua regresi nama opsional lulus.");
