@@ -4,14 +4,97 @@ const messages = document.getElementById("messages");
 const sendButton = document.getElementById("sendButton");
 const newChatButton = document.getElementById("newChatButton");
 
-const GREETING = `Halo, saya DARA. Saya siap membantu Anda menemukan informasi layanan RS Margono.
+const NAME_STORAGE_KEY = "dara_preferred_name";
 
-Anda dapat bertanya tentang jam pelayanan, pendaftaran online maupun rawat jalan, jadwal dokter dan poliklinik, layanan BPJS, lokasi rumah sakit, parkir, jam kunjung pasien, IGD, tarif pelayanan, serta kanal pengaduan.
+const GREETING = `Halo! 👋 Selamat datang di layanan chat RS Margono.
+Saya DARA, asisten virtual untuk membantu menemukan informasi RS Margono.
 
-Silakan tuliskan pertanyaan Anda dengan singkat dan jelas.`;
+Saya dapat membantu informasi tentang:
+🕐 Jam pelayanan
+📝 Pendaftaran online
+🏥 Rawat jalan dan rawat inap
+👨‍⚕️ Jadwal dokter dan poliklinik
+💳 Layanan BPJS
+📍 Lokasi dan parkir RS
+🚑 IGD
+💰 Tarif pelayanan
+📢 Kanal pengaduan
+🤖 Informasi RS Margono lainnya
+
+Agar percakapan lebih nyaman, boleh saya tahu nama panggilan Anda? Anda juga bisa langsung menuliskan pertanyaan jika ingin melewati bagian ini.`;
+
+const SKIP_NAME_PATTERN = /^(lewati|skip|langsung(?: saja)?|tidak perlu|ga perlu|gak perlu|nggak perlu|tanpa nama)$/i;
+const QUESTION_WORDS = new Set([
+    "apa", "apakah", "bagaimana", "berapa", "dimana", "mana", "kapan", "siapa",
+    "jam", "jadwal", "dokter", "klinik", "poli", "poliklinik", "igd", "bpjs",
+    "tarif", "biaya", "parkir", "lokasi", "alamat", "daftar", "pendaftaran",
+    "rawat", "kunjung", "besuk", "layanan", "pelayanan", "pengaduan", "nomor",
+    "kontak", "buka", "tutup", "boleh", "bisa", "cara", "syarat", "pasien",
+    "halo", "hai", "hi", "pagi", "siang", "sore", "malam", "permisi", "terima", "kasih"
+]);
+const NAME_SKIPPED = "__skipped__";
 
 function scrollToBottom() {
     messages.scrollTop = messages.scrollHeight;
+}
+
+function titleCaseName(value) {
+    return value
+        .toLocaleLowerCase("id-ID")
+        .split(/\s+/)
+        .map((part) => part.charAt(0).toLocaleUpperCase("id-ID") + part.slice(1))
+        .join(" ");
+}
+
+function extractOptionalName(message) {
+    if (SKIP_NAME_PATTERN.test(message)) {
+        return null;
+    }
+
+    const explicit = message.match(/^(?:nama saya|panggil saya|saya)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})[.!]?$/iu);
+    const candidate = (explicit ? explicit[1] : message).trim().replace(/[.!]+$/, "");
+    const words = candidate.toLocaleLowerCase("id-ID").split(/\s+/);
+
+    if (
+        candidate.length < 2 || candidate.length > 40 || words.length > 3 ||
+        !/^[\p{L}][\p{L}'’ -]*$/u.test(candidate) ||
+        words.some((word) => QUESTION_WORDS.has(word)) ||
+        /[?]/.test(message)
+    ) {
+        return null;
+    }
+
+    return titleCaseName(candidate);
+}
+
+function handleOptionalName(message) {
+    if (sessionStorage.getItem(NAME_STORAGE_KEY)) {
+        return false;
+    }
+
+    if (SKIP_NAME_PATTERN.test(message)) {
+        sessionStorage.setItem(NAME_STORAGE_KEY, NAME_SKIPPED);
+        appendMessage("user", message);
+        appendMessage("assistant", "Baik. Silakan tuliskan informasi RS Margono yang ingin ditanyakan.");
+        input.value = "";
+        input.focus();
+        return true;
+    }
+
+    const name = extractOptionalName(message);
+    if (!name) {
+        return false;
+    }
+
+    sessionStorage.setItem(NAME_STORAGE_KEY, name);
+    appendMessage("user", message);
+    appendMessage(
+        "assistant",
+        `Halo, ${name}. Senang berkenalan dengan Anda. Silakan tuliskan informasi yang dibutuhkan, nanti saya bantu mencarikannya.`
+    );
+    input.value = "";
+    input.focus();
+    return true;
 }
 
 function appendMessage(role, content, sources = []) {
@@ -78,6 +161,7 @@ function appendTypingMessage() {
 }
 
 function resetConversation() {
+    sessionStorage.removeItem(NAME_STORAGE_KEY);
     messages.innerHTML = "";
     appendMessage("assistant", GREETING);
     input.value = "";
@@ -91,6 +175,16 @@ form.addEventListener("submit", async (event) => {
 
     if (!message) {
         return;
+    }
+
+    if (handleOptionalName(message)) {
+        return;
+    }
+
+    // Pesan pertama bukan nama berarti pengguna memilih langsung bertanya.
+    // Tandai lokal agar pesan singkat selanjutnya tidak salah dianggap nama.
+    if (!sessionStorage.getItem(NAME_STORAGE_KEY)) {
+        sessionStorage.setItem(NAME_STORAGE_KEY, NAME_SKIPPED);
     }
 
     appendMessage("user", message);
