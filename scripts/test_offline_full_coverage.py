@@ -72,7 +72,18 @@ class OfflineFullCoverageTests(unittest.TestCase):
         for question in ("tarif pelayanan", "tarif", "harga pelayanan"):
             r = self._ask(question)
             self.assertIn(r["retrieval_status"], ("KEYWORD_MATCH", "DETERMINISTIC"), question)
-            self.assertIn("https://rsmargono.go.id/informasibiaya", r["answer"], question)
+            for url in (
+                "https://rsmargono.go.id/informasibiaya",
+                "https://rsmargono.go.id/pelayanan/rawatinap",
+                "https://rsmargono.go.id/informasibiaya/Estimasi_Biaya_Rawat_Inap_Naik_Kelas_2026.pdf",
+                "https://rsmargono.go.id/informasibiaya/Estimasi_Biaya_Rawat_Inap_Per_KSM_2026.pdf",
+            ):
+                self.assertIn(url, r["answer"], question)
+            self.assertIn(
+                "https://rsmargono.go.id/informasibiaya\nhttps://rsmargono.go.id/pelayanan/rawatinap",
+                r["answer"],
+                question,
+            )
             self.assertIn("Kelas III\nTarif: Rp150.000", r["answer"], question)
             self.assertIn("Kelas VVIP B\nTarif: Rp1.000.000", r["answer"], question)
             self.assertIn("\n\nICU/ICCU\nFasilitas:", r["answer"], question)

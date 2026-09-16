@@ -145,6 +145,21 @@ h1 {
     white-space: pre-wrap;
 }
 
+.answer-link {
+    color: var(--primary-dark);
+    font-weight: 700;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+}
+
+.answer-link:focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: 2px;
+}
+
 .sources {
     margin: 12px 0 0;
     padding: 10px 0 0;

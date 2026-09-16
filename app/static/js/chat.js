@@ -158,6 +158,22 @@ function handleOptionalName(message) {
     return true;
 }
 
+function escapeHtml(value) {
+    return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+}
+
+function linkifyAnswer(content) {
+    const escaped = escapeHtml(content);
+    return escaped.replace(/https:\/\/[^\s<]+/g, (url) => (
+        `<a class="answer-link" href="${url}" target="_blank" rel="noopener noreferrer"><strong>${url}</strong></a>`
+    ));
+}
+
 function appendMessage(role, content, sources = []) {
     const article = document.createElement("article");
     article.className = `message ${role}-message`;
@@ -175,7 +191,11 @@ function appendMessage(role, content, sources = []) {
 
     const body = document.createElement("div");
     body.className = "message-content";
-    body.textContent = content;
+    if (role === "assistant") {
+        body.innerHTML = linkifyAnswer(content);
+    } else {
+        body.textContent = content;
+    }
 
     article.append(label, body);
 

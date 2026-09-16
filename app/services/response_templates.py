@@ -147,6 +147,13 @@ def _format_tarif_answer(answer: str) -> str:
         return answer
 
     intro = answer[:first_class.start()].strip()
+    # Importer FAQ menormalkan whitespace, termasuk newline URL. Pulihkan
+    # daftar tautan tarif pada tampilan tanpa mengubah isi faktualnya.
+    if "tautan berikut ini:" in intro:
+        lead, links = intro.split("tautan berikut ini:", 1)
+        urls = re.findall(r"https://[^\s]+", links)
+        if urls:
+            intro = f"{lead}tautan berikut ini:\n" + "\n".join(urls)
     details = answer[first_class.end():].strip()
     blocks = re.split(r"\s+(?=(?:Kelas (?:III|II|I|VIP|VVIP A|VVIP B)|ICU/ICCU)\s+—)", details)
     formatted = []

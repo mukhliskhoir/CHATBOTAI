@@ -18,7 +18,7 @@ const context = {
 vm.createContext(context);
 vm.runInContext(
     source.slice(start, end) +
-    ";this.extractOptionalName=extractOptionalName;this.parseOptionalName=parseOptionalName;this.resolveStoredNameMessage=resolveStoredNameMessage;this.SKIP_NAME_PATTERN=SKIP_NAME_PATTERN;",
+    ";this.extractOptionalName=extractOptionalName;this.parseOptionalName=parseOptionalName;this.resolveStoredNameMessage=resolveStoredNameMessage;this.linkifyAnswer=linkifyAnswer;this.SKIP_NAME_PATTERN=SKIP_NAME_PATTERN;",
     context
 );
 
@@ -71,6 +71,10 @@ for (const [message, action, name] of decisions) {
         throw new Error(`${message}: harap ${action}/${name}, hasil ${actual.action}/${actual.name}`);
     }
     console.log(`PASS stored Andi + ${message} => ${action}`);
+}
+const links = context.linkifyAnswer("Lihat https://rsmargono.go.id/informasibiaya dan <script>alert(1)</script>");
+if (!links.includes('href="https://rsmargono.go.id/informasibiaya"') || !links.includes('<strong>') || !links.includes('&lt;script&gt;')) {
+    throw new Error("URL jawaban harus menjadi hyperlink aman dengan judul tebal");
 }
 if (!(source.indexOf("handleOptionalName(message)") < source.indexOf("fetch(\"/api/chat\""))) {
     throw new Error("Nama harus diproses sebelum request API");
