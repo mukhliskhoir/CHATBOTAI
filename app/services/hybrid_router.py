@@ -43,15 +43,36 @@ def _extract_clinic_terms(question: str) -> list[str]:
 
 def _score_chunk(chunk: dict[str, Any], terms: list[str]) -> int:
     text = (chunk.get("chunk_text") or "").casefold()
+    title = (chunk.get("document_title") or "").casefold()
     first_line = text.splitlines()[0] if text else ""
-    return sum(3 if t in first_line else 1 for t in terms if t in text)
+    # Route spesifik sering memakai kata yang hanya terdapat pada judul, misalnya
+    # "alamat" → dokumen Lokasi dan "besuk" → Informasi Jam Besuk.
+    return sum(
+        4 if t in title else 3 if t in first_line else 1
+        for t in terms
+        if t in text or t in title
+    )
 
 
 def _pick_best_chunk(chunks: list[dict[str, Any]], question: str) -> dict[str, Any] | None:
     if not chunks:
         return None
     terms = _extract_clinic_terms(question)
-    scored = [(_score_chunk(c, terms), c) for c in chunks]
+    # Sinonim hanya untuk pemilihan deterministic yang sudah difilter kategori.
+    # "alamat" harus dapat memilih dokumen berjudul "Lokasi", tanpa membuat
+    # keyword search global mencocokkan dokumen yang tidak terkait.
+    if "alamat" in terms and "lokasi" not in terms:
+        terms.append("lokasi")
+    scored = []
+    for chunk in chunks:
+        score = _score_chunk(chunk, terms)
+        text = (chunk.get("chunk_text") or "").casefold()
+        # Untuk route lokasi/alamat, blok kedudukan memuat alamat dan kontak
+        # aktual; profil sejarah tidak boleh mengalahkannya hanya karena muncul
+        # lebih dahulu dalam dokumen yang sama.
+        if ("alamat" in terms or "lokasi" in terms) and "kedudukan rumah sakit" in text:
+            score += 10
+        scored.append((score, chunk))
     scored.sort(key=lambda x: x[0], reverse=True)
     best_score = scored[0][0]
     if best_score == 0:
@@ -141,12 +162,28 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                 "retrieval_status": "ROUTED",
             }
 
+    # "Rujukan" saja tidak cukup untuk menentukan apakah yang dimaksud adalah
+    # rawat jalan atau IGD. Jangan biarkan token tunggal ini memilih dokumen
+    # sejarah hanya karena kata itu muncul di sana.
+    if re.fullmatch(r"rujukan\??", question.strip(), re.I):
+        return {
+            "answer": "Agar informasinya tepat, apakah yang ingin ditanyakan adalah rujukan untuk rawat jalan atau IGD? Silakan tuliskan pertanyaannya lebih lengkap.",
+            "sources": [],
+            "intent": "KNOWLEDGE_BASE",
+            "retrieval_status": "ROUTED",
+        }
+
     # Schedule lookup is entity-specific: never fall through to unrelated FAQ/RAG.
     # Pengecualian: pertanyaan navigasi ("di mana saya BISA MELIHAT jadwal ...")
     # bukan pencarian entitas — biarkan lanjut ke keyword search (FAQ topik jadwal).
-    if (
+    schedule_navigation = bool(re.fullmatch(r"(?:jadwal\s+)?dokter\??", question.strip(), re.I))
+    schedule_entity = (
         re.search(r"\b(jadwal|praktik|praktek)\b", question, re.I)
         and re.search(r"\b(dokter|dr|drg|spesialis|klinik|poli)\b", question, re.I)
+    ) or bool(re.fullmatch(r"(?:dokter|poli|klinik)\s+anak\??", question.strip(), re.I))
+    if (
+        schedule_entity
+        and not schedule_navigation
         and not re.search(r"\b(melihat|lihat|cek|check|website|situs|aplikasi|online)\b", question, re.I)
     ):
         from app.services.rag_service import _fetch_chunks_by_category
@@ -214,7 +251,14 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
     # gunakan rule kategori umum karena dokumen FAQ memuat banyak topik.
     keyword_query = question
     normalized_question = re.sub(r"\s+", " ", question.casefold()).strip(" .?!")
-    if re.fullmatch(
+    canonical_faq_queries = {
+        "asuransi": "Asuransi apa saja yang bekerja sama dengan rumah sakit?",
+        "komplain": "Apa itu layanan pengaduan RSMS?",
+        "jadwal dokter": "Dimana pasien bisa melihat jadwal dokter dan poliklinik?",
+    }
+    if normalized_question in canonical_faq_queries:
+        keyword_query = canonical_faq_queries[normalized_question]
+    elif re.fullmatch(
         r"(?:info(?:rmasi)?\s+)?(?:tarif|harga|biaya)(?:\s+(?:pelayanan|layanan|rawat\s+inap))?(?:\s+(?:rsms|margono))?",
         normalized_question,
     ):

@@ -31,5 +31,29 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('Klinik Anak', r['answer'])
         self.assertNotIn('Klinik Bedah', r['answer'])
 
+    def test_short_service_queries_route_locally_and_safely(self):
+        cases = {
+            'asuransi': ('KEYWORD_MATCH', 'FAQ RSMS', 'asuransi'),
+            'komplain': ('KEYWORD_MATCH', 'FAQ RSMS', 'pengaduan'),
+            'alamat': ('DETERMINISTIC', 'Sejarah, Visi Misi, Lokasi Rumah Sakit', 'Purwokerto'),
+            'jam besuk': ('DETERMINISTIC', 'Informasi Jam Besuk Rawat Inap', '16.00'),
+            'jadwal dokter': ('KEYWORD_MATCH', 'FAQ RSMS', 'jadwal'),
+            'dokter anak': ('DETERMINISTIC', 'Jadwal Dokter RSMS', 'Klinik Anak'),
+            'poli anak': ('DETERMINISTIC', 'Jadwal Dokter RSMS', 'Klinik Anak'),
+        }
+        for query, (status, source, phrase) in cases.items():
+            with self.subTest(query=query):
+                r = self.answer(query)
+                self.assertEqual(status, r['retrieval_status'])
+                self.assertEqual(source, r['sources'][0]['document_title'])
+                self.assertIn(phrase.casefold(), r['answer'].casefold())
+
+    def test_bare_rujukan_requests_context_not_history(self):
+        r = self.answer('rujukan')
+        self.assertEqual('ROUTED', r['retrieval_status'])
+        self.assertEqual([], r['sources'])
+        self.assertIn('rawat jalan atau IGD', r['answer'])
+        self.assertNotIn('Nomor 94 Tahun 2008', r['answer'])
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
