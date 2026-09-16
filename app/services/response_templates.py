@@ -140,6 +140,35 @@ FAQ_TAILS = {
 }
 
 
+def _format_tarif_answer(answer: str) -> str:
+    """Susun tarif kamar per kelas tanpa mengubah fakta dari FAQ."""
+    first_class = re.search(r"\s+(?=Kelas III\s+—)", answer)
+    if not first_class:
+        return answer
+
+    intro = answer[:first_class.start()].strip()
+    details = answer[first_class.end():].strip()
+    blocks = re.split(r"\s+(?=(?:Kelas (?:III|II|I|VIP|VVIP A|VVIP B)|ICU/ICCU)\s+—)", details)
+    formatted = []
+    for block in blocks:
+        block = block.strip()
+        match = re.match(
+            r"^(Kelas (?:III|II|I|VIP|VVIP A|VVIP B)|ICU/ICCU)\s+—\s+"
+            r"(?:(Tarif Rp[\d.]+)\.\s+)?Fasilitas:\s*(.*)$",
+            block,
+        )
+        if not match:
+            formatted.append(block)
+            continue
+        room_class, rate, facilities = match.groups()
+        lines = [room_class]
+        if rate:
+            lines.append(rate.replace("Tarif ", "Tarif: "))
+        lines.append(f"Fasilitas: {facilities}")
+        formatted.append("\n".join(lines))
+    return f"{intro}\n\n" + "\n\n".join(formatted)
+
+
 def faq_fallback(chunk_text: str, topic: str = "") -> str:
     """Tampilkan hanya isi Jawaban FAQ; label metadata tidak ditampilkan."""
     marker = re.search(r"(?im)^[ \t]*Jawaban[ \t]*:", chunk_text)
@@ -147,6 +176,8 @@ def faq_fallback(chunk_text: str, topic: str = "") -> str:
         answer = chunk_text[marker.end():].strip()
         if answer:
             topic_key = str(topic).strip().upper()
+            if topic_key == "TARIF PELAYANAN":
+                answer = _format_tarif_answer(answer)
             heading = FAQ_HEADINGS.get(topic_key)
             tail = FAQ_TAILS.get(topic_key)
             body = f"{heading}\n\n{answer}" if heading else answer

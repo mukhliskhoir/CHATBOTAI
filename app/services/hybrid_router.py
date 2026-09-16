@@ -210,7 +210,16 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                 }
 
     # ---------- Layer 2: keyword search (lokal, tanpa embedding) ----------
-    keyword_hits = await asyncio.to_thread(search_kb_keyword, question, 3)
+    # Alias tarif yang singkat harus memilih FAQ tarif resmi yang sama. Jangan
+    # gunakan rule kategori umum karena dokumen FAQ memuat banyak topik.
+    keyword_query = question
+    normalized_question = re.sub(r"\s+", " ", question.casefold()).strip(" .?!")
+    if re.fullmatch(
+        r"(?:info(?:rmasi)?\s+)?(?:tarif|harga|biaya)(?:\s+(?:pelayanan|layanan|rawat\s+inap))?(?:\s+(?:rsms|margono))?",
+        normalized_question,
+    ):
+        keyword_query = "Dimana saya bisa mengetahui tarif pelayanan RSMS?"
+    keyword_hits = await asyncio.to_thread(search_kb_keyword, keyword_query, 3)
     if keyword_hits:
         # Keyword search owns scoring and ambiguity checks; do not rerank it
         # with the schedule-oriented first-line/substr heuristic.

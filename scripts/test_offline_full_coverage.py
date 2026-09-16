@@ -67,6 +67,19 @@ class OfflineFullCoverageTests(unittest.TestCase):
         self.assertIn(r["retrieval_status"], ("KEYWORD_MATCH", "DETERMINISTIC"))
         self.assertIn("dapat berubah", r["answer"].lower())
 
+    def test_tarif_short_and_price_synonyms_use_same_structured_answer(self):
+        answers = []
+        for question in ("tarif pelayanan", "tarif", "harga pelayanan"):
+            r = self._ask(question)
+            self.assertIn(r["retrieval_status"], ("KEYWORD_MATCH", "DETERMINISTIC"), question)
+            self.assertIn("https://rsmargono.go.id/informasibiaya", r["answer"], question)
+            self.assertIn("Kelas III\nTarif: Rp150.000", r["answer"], question)
+            self.assertIn("Kelas VVIP B\nTarif: Rp1.000.000", r["answer"], question)
+            self.assertIn("\n\nICU/ICCU\nFasilitas:", r["answer"], question)
+            answers.append(r["answer"])
+        self.assertEqual(answers[0], answers[1])
+        self.assertEqual(answers[0], answers[2])
+
     def test_faq_pelayanan_rawat_inap(self):
         r = self._ask("Bagaimana prosedur masuk rawat inap?")
         self.assertIn(r["retrieval_status"], ("KEYWORD_MATCH", "DETERMINISTIC"))
