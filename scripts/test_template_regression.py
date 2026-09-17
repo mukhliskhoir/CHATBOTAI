@@ -65,7 +65,15 @@ class TemplateTests(unittest.TestCase):
     def test_generic_location_and_unknown_faq_preserve_facts(self):
         body = 'RSUD Prof. Dr. Margono Soekarjo\nJl. Dr. Angka No. 1–2\nTelp: (0281) 632704\n' + ('Fakta lengkap. ' * 100)
         self.assertEqual(body.strip(), rt.generic_answer(body))
-        self.assertEqual(body.strip(), rt.lokasi('Profil\nKedudukan Rumah Sakit\n' + body))
+        expected_lokasi = (
+            "Informasi lokasi dan kontak RSUD Prof. Dr. Margono Soekarjo:\n"
+            "\n"
+            "Pusat\n"
+            "Jl. Dr. Angka No. 1–2\n"
+            "Telp: (0281) 632704\n"
+            + ('Fakta lengkap. ' * 100).strip()
+        )
+        self.assertEqual(expected_lokasi, rt.lokasi('Profil\nKedudukan Rumah Sakit\n' + body))
         self.assertEqual(body.strip(), rt.faq_fallback('Topik: BARU\nJawaban: ' + body, 'BARU'))
 
 
@@ -122,7 +130,13 @@ class TemplateTests(unittest.TestCase):
             'chunk_text': 'Area parkir rumah sakit disediakan bagi pasien, keluarga pasien, dan pengunjung. Ketentuan parkir dapat berubah sesuai kondisi operasional rumah sakit.',
         }
         answer = _template_for_chunk(parkir_chunk, 'dimana saya bisa memarkir kendaraan?')
-        self.assertEqual(parkir_chunk['chunk_text'], answer)
+        expected = (
+            'Informasi parkir pengunjung:\n'
+            '\n'
+            "• Area parkir rumah sakit disediakan bagi pasien, keluarga pasien, dan pengunjung.\n"
+            "• Ketentuan parkir dapat berubah sesuai kondisi operasional rumah sakit."
+        )
+        self.assertEqual(expected, answer)
         # Tidak menambah penutup duplikat karena KB sudah memuat kalimat serupa.
         self.assertEqual(1, answer.lower().count('dapat berubah'))
 

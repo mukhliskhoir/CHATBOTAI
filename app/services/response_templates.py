@@ -108,10 +108,19 @@ def _normalize_hour_bullets(chunk_text: str) -> str:
 
 def lokasi(chunk_text: str) -> str:
     """Tampilkan blok lokasi dan kontak resmi dalam format yang mudah dibaca."""
-    marker = re.search(r"(?im)^\s*Kedudukan Rumah Sakit\s*$", chunk_text)
-    text = chunk_text[marker.end():].strip() if marker else chunk_text.strip()
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n[ \t]+", "\n", text)
+    text = chunk_text.strip()
+    marker = re.search(r"(?im)^\s*Kedudukan Rumah Sakit\s*$", text)
+    if marker:
+        prefix = text[:marker.start()]
+        if re.search(r"(?im)^\s*Profil\s*$", prefix):
+            text = text[marker.end():].strip()
+        else:
+            after = text[marker.end():]
+            text = (text[marker.start():marker.end()] + "\n" + after).strip()
+            text = re.sub(r"(?im)^\s*Kedudukan Rumah Sakit\s*\n?", "", text, count=1).strip()
+    # Nama rumah sakit sudah tercantum di header formatter; buang baris nama
+    # yang identik di awal blok agar tidak redundan.
+    text = re.sub(r"(?im)^\s*RSUD Prof\. Dr\. Margono Soekarjo\s*\n?", "", text, count=1).strip()
     blocks = re.split(r"\n\s*(?=(?:Unit Paviliun|Saran untuk perbaikan layanan)\b)", text)
     if not blocks:
         return text

@@ -139,14 +139,14 @@ def _template_for_chunk(chunk: dict[str, Any], question: str) -> str | None:
     if category == "INFO_RS" and re.search(r"\b(igd|gawat darurat)\b", title):
         return rt.igd(text)
 
+    if category == "INFO_RS" and re.search(r"\bparkir\b", title):
+        return rt.parkir(text)
+
     if category == "INFO_RS" and re.search(r"\b(lokasi|alamat|dimana)\b", q):
         return rt.lokasi(text)
 
     if category == "BPJS":
         return rt.bpjs(text)
-
-    if category == "INFO_RS" and re.search(r"\bparkir\b", title):
-        return rt.parkir(text)
 
     return rt.generic_answer(text)
 
