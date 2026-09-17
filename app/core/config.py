@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     router_base_url: str
     router_api_key: str
     router_model: str = "SmartDev"
+    router_fallback_model: str = ""
 
     # Embedding
     embedding_model: str = "gemini/gemini-embedding-001"
