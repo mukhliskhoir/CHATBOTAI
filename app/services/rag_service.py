@@ -208,7 +208,9 @@ async def answer_question(message: str) -> dict[str, Any]:
     # mencapai retrieval; sekarang max(2, 1) = 2 dtk.
     t1 = time.monotonic()
     intent_task = asyncio.create_task(classify_intent(question))
-    embed_task = asyncio.create_task(embedding_service.create_embeddings([question]))
+    embed_task = asyncio.create_task(
+        asyncio.to_thread(embedding_service.get_query_embedding, question)
+    )
     intent = await intent_task
     routed = answer_for_intent(intent)
     if routed:
@@ -217,7 +219,7 @@ async def answer_question(message: str) -> dict[str, Any]:
         logger.info(f"INTENT ROUTE [{routed.get('intent')}] in {elapsed:.3f}s")
         return {**routed, "sources": [], "retrieval_status": "ROUTED"}
     try:
-        embeddings = await embed_task
+        embeddings = [await embed_task]
         query_embedding = embeddings[0]
     except Exception as e:
         logger.error(f"EMBEDDING ERROR: {str(e)}", exc_info=True)

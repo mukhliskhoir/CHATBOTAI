@@ -1,4 +1,8 @@
 import asyncio
+import threading
+import time
+from functools import lru_cache
+
 import httpx2 as httpx
 from openai import OpenAI
 
@@ -30,6 +34,12 @@ class EmbeddingService:
             timeout=transport_timeout,
             max_retries=0,
         )
+        # Cache ringan untuk query embedding: mencegah panggilan berulang
+        # ke gateway untuk pertanyaan yang sama persis.
+        self._query_cache: dict[str, tuple[list[float], float]] = {}
+        self._cache_lock = threading.Lock()
+        self._cache_ttl_s = 300.0
+        self._cache_max = 512
 
     def _create_sync(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -64,6 +74,38 @@ class EmbeddingService:
             )
 
         return embeddings
+
+    def get_query_embedding(self, text: str) -> list[float]:
+        """Embedding satu query dengan cache ringan (TTL + kapasitas)."""
+        normalized = (text or "").strip()
+        if not normalized:
+            raise ValueError("Query embedding kosong.")
+
+        now = time.monotonic()
+        with self._cache_lock:
+            entry = self._query_cache.get(normalized)
+            if entry:
+                embedding, expiry = entry
+                if now < expiry:
+                    return embedding
+                # expired -> purge
+                self._query_cache.pop(normalized, None)
+
+        result = self._create_sync([normalized])[0]
+
+        with self._cache_lock:
+            if len(self._query_cache) >= self._cache_max:
+                # evict expired first, then oldest
+                expired_keys = [
+                    k for k, (_, e) in self._query_cache.items() if now >= e
+                ]
+                for k in expired_keys:
+                    self._query_cache.pop(k, None)
+                if len(self._query_cache) >= self._cache_max:
+                    oldest = next(iter(self._query_cache))
+                    self._query_cache.pop(oldest, None)
+            self._query_cache[normalized] = (result, now + self._cache_ttl_s)
+        return result
 
     async def create_embeddings(self, texts: list[str]) -> list[list[float]]:
         try:

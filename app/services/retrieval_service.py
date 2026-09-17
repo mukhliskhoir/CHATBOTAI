@@ -35,7 +35,7 @@ def search_knowledge_base(
     if query_embedding is None:
         from app.services.embedding_service import embedding_service
 
-        query_embedding = embedding_service.create_embeddings([query])[0]
+        query_embedding = embedding_service.get_query_embedding(query)
 
     query_vector_json = json.dumps(query_embedding, separators=(",", ":"))
     dim = settings.embedding_dim
