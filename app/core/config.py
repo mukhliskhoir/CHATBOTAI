@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     embedding_model: str = "gemini/gemini-embedding-001"
     embedding_dim: int = 1536
     embedding_batch_size: int = 16
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
 
     # Chunking
     chunk_size_chars: int = 1600
