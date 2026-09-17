@@ -107,13 +107,36 @@ def _normalize_hour_bullets(chunk_text: str) -> str:
 
 
 def lokasi(chunk_text: str) -> str:
-    """Ambil kalimat lokasi saja agar chunk profil PDF tidak ditampilkan penuh."""
-    # Keep the complete explicit address block, including unit names/contacts.
-    # Never split periods: Prof., Dr., Jl., decimals and URLs are not boundaries.
+    """Tampilkan blok lokasi dan kontak resmi dalam format yang mudah dibaca."""
     marker = re.search(r"(?im)^\s*Kedudukan Rumah Sakit\s*$", chunk_text)
-    if marker:
-        return chunk_text[marker.end():].strip()
-    return chunk_text.strip()
+    text = chunk_text[marker.end():].strip() if marker else chunk_text.strip()
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    blocks = re.split(r"\n\s*(?=(?:Unit Paviliun|Saran untuk perbaikan layanan)\b)", text)
+    if not blocks:
+        return text
+    lines = ["Informasi lokasi dan kontak RSUD Prof. Dr. Margono Soekarjo:", "", "Pusat", blocks[0].strip()]
+    for block in blocks[1:]:
+        block = block.strip()
+        if block.startswith("Unit Paviliun"):
+            lines.extend(["", "Unit Paviliun Abiyasa dan Pusat Geriatri", block.removeprefix("Unit Paviliun Abiyasa dan Pusat Geriatri").strip()])
+        elif block.startswith("Saran untuk perbaikan layanan"):
+            lines.extend(["", "Kontak saran perbaikan layanan", block.removeprefix("Saran untuk perbaikan layanan").strip()])
+    return "\n".join(lines)
+
+
+def bpjs(chunk_text: str) -> str:
+    """Rapikan informasi BPJS tanpa menambahkan ketentuan di luar KB."""
+    url = re.search(r"https?://\S+", chunk_text)
+    if url:
+        return "Informasi BPJS Kesehatan dapat dilihat melalui tautan resmi berikut:\n" + url.group(0)
+    return "Informasi BPJS Kesehatan:\n" + chunk_text.strip()
+
+
+def parkir(chunk_text: str) -> str:
+    """Pecah informasi parkir yang naratif menjadi poin yang mudah dipindai."""
+    sentences = [s.strip() for s in re.split(r"(?<=\.)\s+", chunk_text.strip()) if s.strip()]
+    return "Informasi parkir pengunjung:\n\n" + "\n".join(f"• {sentence}" for sentence in sentences)
 
 
 FAQ_HEADINGS = {
@@ -135,7 +158,7 @@ FAQ_HEADINGS = {
 FAQ_TAILS = {
     "TARIF PELAYANAN": "Tarif dapat berubah; silakan konfirmasi nominal terbaru ke bagian pendaftaran.",
     "INSTALASI GAWAT DARURAT (IGD)": EMERGENCY_TAIL,
-    "LAYANAN PENGADUAN": "Sampaikan pengaduan melalui kanal resmi RSMS di atas agar segera ditindaklanjuti.",
+    "LAYANAN PENGADUAN": "Untuk menyampaikan pengaduan, silakan gunakan kanal resmi RSMS yang tersedia atau hubungi layanan informasi rumah sakit.",
     "JADWAL DOKTER": SCHEDULE_CONFIRM_TAIL,
 }
 

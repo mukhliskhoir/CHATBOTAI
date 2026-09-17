@@ -61,16 +61,24 @@ def _pick_best_chunk(chunks: list[dict[str, Any]], question: str) -> dict[str, A
     # Sinonim hanya untuk pemilihan deterministic yang sudah difilter kategori.
     # "alamat" harus dapat memilih dokumen berjudul "Lokasi", tanpa membuat
     # keyword search global mencocokkan dokumen yang tidak terkait.
-    if "alamat" in terms and "lokasi" not in terms:
-        terms.append("lokasi")
+    selection_synonyms = {
+        "alamat": "lokasi",
+        "jenguk": "besuk",
+        "darurat": "igd",
+        "emergency": "igd",
+        "telepon": "lokasi",
+    }
+    for term, synonym in selection_synonyms.items():
+        if term in terms and synonym not in terms:
+            terms.append(synonym)
     scored = []
     for chunk in chunks:
         score = _score_chunk(chunk, terms)
         text = (chunk.get("chunk_text") or "").casefold()
-        # Untuk route lokasi/alamat, blok kedudukan memuat alamat dan kontak
-        # aktual; profil sejarah tidak boleh mengalahkannya hanya karena muncul
-        # lebih dahulu dalam dokumen yang sama.
-        if ("alamat" in terms or "lokasi" in terms) and "kedudukan rumah sakit" in text:
+        # Untuk route lokasi/alamat/kontak, blok kedudukan memuat alamat dan
+        # nomor resmi; profil sejarah tidak boleh mengalahkannya hanya karena
+        # muncul lebih dahulu dalam dokumen yang sama.
+        if ("alamat" in terms or "lokasi" in terms or "telepon" in terms or "nomor" in terms) and "kedudukan rumah sakit" in text:
             score += 10
         scored.append((score, chunk))
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -134,6 +142,12 @@ def _template_for_chunk(chunk: dict[str, Any], question: str) -> str | None:
     if category == "INFO_RS" and re.search(r"\b(lokasi|alamat|dimana)\b", q):
         return rt.lokasi(text)
 
+    if category == "BPJS":
+        return rt.bpjs(text)
+
+    if category == "INFO_RS" and re.search(r"\bparkir\b", title):
+        return rt.parkir(text)
+
     return rt.generic_answer(text)
 
 
@@ -162,12 +176,17 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                 "retrieval_status": "ROUTED",
             }
 
-    # "Rujukan" saja tidak cukup untuk menentukan apakah yang dimaksud adalah
-    # rawat jalan atau IGD. Jangan biarkan token tunggal ini memilih dokumen
-    # sejarah hanya karena kata itu muncul di sana.
-    if re.fullmatch(r"rujukan\??", question.strip(), re.I):
+    # Istilah singkat yang dapat merujuk beberapa informasi tidak boleh dipaksa
+    # ke satu dokumen. Minta konteks agar jawaban tidak mengarang.
+    short_clarifications = {
+        "rujukan": "Agar informasinya tepat, apakah yang ingin ditanyakan adalah rujukan untuk rawat jalan atau IGD? Silakan tuliskan pertanyaannya lebih lengkap.",
+        "bayar": "Agar informasinya tepat, pembayaran yang ingin ditanyakan apakah metode pembayaran, waktu pembayaran, atau rincian biaya?",
+        "kamar": "Agar informasinya tepat, apakah yang ingin ditanyakan adalah kelas kamar rawat inap, fasilitas kamar, atau ketersediaan kamar?",
+    }
+    normalized_short = question.strip().casefold().rstrip("?")
+    if normalized_short in short_clarifications:
         return {
-            "answer": "Agar informasinya tepat, apakah yang ingin ditanyakan adalah rujukan untuk rawat jalan atau IGD? Silakan tuliskan pertanyaannya lebih lengkap.",
+            "answer": short_clarifications[normalized_short],
             "sources": [],
             "intent": "KNOWLEDGE_BASE",
             "retrieval_status": "ROUTED",
@@ -255,6 +274,15 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
         "asuransi": "Asuransi apa saja yang bekerja sama dengan rumah sakit?",
         "komplain": "Apa itu layanan pengaduan RSMS?",
         "jadwal dokter": "Dimana pasien bisa melihat jadwal dokter dan poliklinik?",
+        "cashless": "Apakah RSMS menerima pembayaran non-tunai?",
+        "debit": "Apakah RSMS menerima pembayaran non-tunai?",
+        "qris": "Apakah RSMS menerima pembayaran non-tunai?",
+        "batal daftar": "Apakah pendaftaran online dapat dibatalkan atau dijadwalkan ulang?",
+        "lupa password": "Bagaimana cara mengatasi lupa password pada aplikasi RSMS Online?",
+        "rawat inap": "Bagaimana prosedur masuk rawat inap?",
+        "kelas kamar": "Apa saja kelas ruangan dan fasilitas rawat inap yang tersedia?",
+        "bpjs tanpa rujukan": "Apakah pelayanan rawat jalan melayani pasien tanpa surat rujukan?",
+        "rujukan igd": "Apakah IGD melayani pasien rujukan dari fasilitas kesehatan lain?",
     }
     if normalized_question in canonical_faq_queries:
         keyword_query = canonical_faq_queries[normalized_question]

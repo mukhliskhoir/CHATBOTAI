@@ -87,9 +87,18 @@ def try_deterministic_kb_route(message: str) -> tuple[str, str | None] | None:
     if re.search(r"\b(rawat\s+jalan|poliklinik|poli)\b", q) and re.search(r"\b(jam|waktu|buka|tutup)\b", q):
         return ("JAM_PELAYANAN", "poliklinik")
 
-    # Jam besuk / kunjungan rawat inap
-    if re.search(r"\b(jam\s*besuk|jam\s*kunjung|waktu\s*kunjung|besuk\s*pasien|kunjung\s*rawat\s*inap)\b", q):
+    # Jam besuk / kunjungan rawat inap, termasuk istilah sehari-hari.
+    if re.fullmatch(r"(?:jam\s+)?(?:besuk|jenguk|kunjungan(?:\s+pasien)?)\??", q) or re.search(r"\b(jam\s*besuk|jam\s*kunjung|waktu\s*kunjung|besuk\s*pasien|kunjung\s*rawat\s*inap)\b", q):
         return ("JAM_PELAYANAN", "besuk")
+
+    # Permintaan layanan IGD singkat; kondisi medis darurat tetap ditangani
+    # guardrail keselamatan sebelum routing ini.
+    if re.fullmatch(r"(?:igd|darurat|emergency)\??", q):
+        return ("INFO_RS", "igd")
+
+    # Kontak umum RSMS berada pada blok Kedudukan Rumah Sakit.
+    if re.fullmatch(r"(?:nomor\s+(?:rumah\s+sakit|rsms|rs)|telepon)\??", q):
+        return ("INFO_RS", "lokasi")
 
     # Jam IGD — diperiksa SEBELUM rule poliklinik karena "jam layanan IGD"
     # secara tidak sengaja juga cocok dengan regex poliklinik yang longgar.
