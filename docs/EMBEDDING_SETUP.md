@@ -1,20 +1,45 @@
 # Setup Embedding Provider (Step 4)
 
 Tujuan: RAG tidak bergantung pada GateKey `/v1/embeddings` (saat ini 404).
-Sistem sudah mendukung `EMBEDDING_BASE_URL` dan `EMBEDDING_API_KEY` terpisah.
+Sistem sudah mendukung `EMBEDDING_PROVIDER`, `EMBEDDING_BASE_URL`, dan `EMBEDDING_API_KEY` terpisah.
 
-## Opsi hemat biaya yang sudah aktif
-- Query embedding cache: 512 entry, TTL 300 detik. Pertanyaan yang sama tidak di-embed ulang.
-- Ingest dokumen tetap batch via `_create_sync` (tanpa cache) agar chunk baru tersimpan benar.
+## Provider yang didukung
 
-## Cara mengisi provider embedding murah
-1. Pilih provider OpenAI-compatible yang menyediakan endpoint `/v1/embeddings`.
-2. Isi di `.env`:
-   - `EMBEDDING_BASE_URL=https://provider-embedding-anda.example/v1`
-   - `EMBEDDING_API_KEY=<api-key-anda>`
-   - `EMBEDDING_MODEL=<model-embedding>`
-   - `EMBEDDING_DIM=1536` (sesuaikan dengan model; jika bukan 1536, ubah juga kolom DB vector)
-3. Restart aplikasi.
+### 1. OpenAI-compatible (`EMBEDDING_PROVIDER=openai`) — default
+Contoh: OpenAI, Together AI, OpenRouter, atau gateway lain yang expose `/v1/embeddings`.
 
-Jika `EMBEDDING_BASE_URL` kosong, sistem fallback ke `ROUTER_BASE_URL`.
-Pastikan `EMBEDDING_API_KEY` diisi agar tidak menumpang kunci router.
+Minimal `.env`:
+```env
+EMBEDDING_PROVIDER=openai
+EMBEDDING_BASE_URL=https://api.openai.com/v1
+EMBEDDING_API_KEY=<OPENAI_API_KEY_ANDA>
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_DIM=1536
+```
+
+Catatan: untuk hemat biaya, pertimbangkan `text-embedding-3-small` (~$0.02/1M token).
+Untuk akurasi lebih tinggi, pakai `text-embedding-3-large` (ubah `EMBEDDING_DIM` menjadi 3072 dan sesuaikan kolom vector di DB).
+
+### 2. Hugging Face Inference API (`EMBEDDING_PROVIDER=hf`) — gratis, rate limit
+Contoh: `sentence-transformers/all-MiniLM-L6-v2` (384 dim) atau model multilingual lain.
+
+Minimal `.env`:
+```env
+EMBEDDING_PROVIDER=hf
+EMBEDDING_BASE_URL=https://api-inference.huggingface.co
+EMBEDDING_API_KEY=<HF_TOKEN_ANDA>
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+EMBEDDING_DIM=384
+```
+
+Penting: jika ganti model dengan dimensi berbeda dari 1536, Anda **wajib** mengubah `EMBEDDING_DIM` dan kolom vector di database agar konsisten.
+
+## Validasi cepat
+Setelah isi `.env`, restart aplikasi dan jalankan:
+```bash
+python -m unittest test_rag_pipeline.py test_vector_insert.py -v
+```
+Kedua test harus lulus. Jika gagal pada layer embedding, periksa koneksi, API key, dan dimensi model.
+
+## Fallback
+Jika `EMBEDDING_BASE_URL` kosong, sistem fallback ke `ROUTER_BASE_URL` dan `ROUTER_API_KEY`. Namun GateKey saat ini tidak menyediakan endpoint embeddings (404), jadi fallback ini tidak disarankan untuk produksi.

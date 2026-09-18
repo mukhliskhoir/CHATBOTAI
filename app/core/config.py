@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     router_fallback_model: str = ""
 
     # Embedding
-    embedding_model: str = "gemini/gemini-embedding-001"
+    embedding_provider: str = "openai"
+    embedding_model: str = "text-embedding-3-small"
     embedding_dim: int = 1536
     embedding_batch_size: int = 16
     embedding_base_url: str = ""

@@ -1,7 +1,9 @@
 import asyncio
+import json
 import threading
 import time
 from functools import lru_cache
+from typing import Any
 
 import httpx2 as httpx
 from openai import OpenAI
@@ -11,10 +13,12 @@ from app.core.config import settings
 
 class EmbeddingService:
     """
-    Client embedding OpenAI-compatible gateway.
+    Client embedding dengan dua mode:
+    - openai (default): endpoint OpenAI-compatible (/v1/embeddings).
+    - hf: Hugging Face Inference API (/pipeline/feature-extraction/{model}).
 
     Aturan penting:
-    - Selalu meminta dimensions=1536.
+    - Selalu meminta dimensions=1536 untuk mode openai.
     - Tidak melakukan truncation otomatis.
     - Bila dimensi hasil berbeda, proses harus gagal.
     """
@@ -28,12 +32,8 @@ class EmbeddingService:
             settings.timeout_embedding_s + 1.0,
             connect=1.0,
         )
-        self.client = OpenAI(
-            base_url=base_url,
-            api_key=api_key,
-            timeout=transport_timeout,
-            max_retries=0,
-        )
+        self.provider = (settings.embedding_provider or "openai").lower()
+        self.hf_model = settings.embedding_model
         # Cache ringan untuk query embedding: mencegah panggilan berulang
         # ke gateway untuk pertanyaan yang sama persis.
         self._query_cache: dict[str, tuple[list[float], float]] = {}
@@ -41,11 +41,29 @@ class EmbeddingService:
         self._cache_ttl_s = 300.0
         self._cache_max = 512
 
+        if self.provider == "hf":
+            self._client = None
+            self._headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+            self._hf_url = f"{base_url.rstrip('/')}/pipeline/feature-extraction/{self.hf_model}"
+        else:
+            self._client = OpenAI(
+                base_url=base_url,
+                api_key=api_key,
+                timeout=transport_timeout,
+                max_retries=0,
+            )
+
     def _create_sync(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
 
-        response = self.client.embeddings.create(
+        if self.provider == "hf":
+            return self._create_sync_hf(texts)
+
+        response = self._client.embeddings.create(
             model=settings.embedding_model,
             input=texts,
             dimensions=settings.embedding_dim,
@@ -66,6 +84,42 @@ class EmbeddingService:
                 )
 
             embeddings.append(embedding)
+
+        if len(embeddings) != len(texts):
+            raise RuntimeError(
+                "Jumlah embedding tidak sesuai dengan jumlah input chunk. "
+                f"Input={len(texts)}, output={len(embeddings)}."
+            )
+
+        return embeddings
+
+    def _create_sync_hf(self, texts: list[str]) -> list[list[float]]:
+        import httpx2 as sync_httpx
+
+        embeddings: list[list[float]] = []
+        with sync_httpx.Client() as client:
+            for text in texts:
+                response = client.post(
+                    self._hf_url,
+                    headers=self._headers,
+                    json={"inputs": text, "options": {"wait_for_model": True}},
+                    timeout=settings.timeout_embedding_s + 1.0,
+                )
+                response.raise_for_status()
+                data = response.json()
+                if isinstance(data, list) and data and isinstance(data[0], list):
+                    embedding = [float(v) for v in data[0]]
+                else:
+                    raise RuntimeError("Format respons HuggingFace tidak dikenali.")
+                embeddings.append(embedding)
+
+        for embedding in embeddings:
+            if len(embedding) != settings.embedding_dim:
+                raise RuntimeError(
+                    "Dimensi embedding tidak sesuai. "
+                    f"Diharapkan {settings.embedding_dim}, "
+                    f"diterima {len(embedding)}."
+                )
 
         if len(embeddings) != len(texts):
             raise RuntimeError(
