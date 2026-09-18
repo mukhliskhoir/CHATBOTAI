@@ -28,6 +28,9 @@ def _client_ip(request: Request) -> str:
 async def chat(payload: ChatRequest, request: Request):
     client_ip = _client_ip(request)
 
+    with open(r'C:\Apps\AI-RAG-RSMS\chat_debug.log', 'a') as f:
+        f.write(f"CHAT ENDPOINT HIT: {repr(payload.message)}\n")
+
     # Rate limiting harus terjadi sebelum pemanggilan embedding / gateway AI.
     rate_limiter.check(client_ip)
 

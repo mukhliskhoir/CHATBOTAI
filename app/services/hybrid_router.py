@@ -32,6 +32,70 @@ from app.services.router_service import (
 logger = logging.getLogger(__name__)
 
 
+# Awalan/akhiran umum yang sering diucapkan pasien dan tidak membawa intent.
+# Dihapus agar query lebih fokus ke kata kunci inti.
+_PREFIXES = [
+    "saya mau tanya",
+    "saya mau nanya",
+    "saya ingin tanya",
+    "saya ingin nanya",
+    "mohon info",
+    "mohon informasi",
+    "tolong beri",
+    "tolong kasih",
+    "tolong info",
+    "bisa kasih",
+    "bisa beri",
+    "apakah ada",
+    "ada yang bisa",
+    "mau nanya",
+    "mau tanya",
+    "nanya dong",
+    "tanya dong",
+    "ingin tahu",
+    "saya mau",
+    "saya ingin",
+    "tolong",
+    "mohon",
+    "info",
+    "informasi",
+    "bisa",
+    "ada",
+]
+_SUFFIXES = [
+    "ga",
+    "kah",
+    "ya",
+    "dong",
+    "nih",
+    "sih",
+    "kok",
+    "gimana",
+    "apakah",
+    "bagaimana",
+    "gimana",
+    "tolong",
+    "mohon",
+    "bisa",
+    "ga",
+]
+
+
+def _strip_noise(q: str) -> str:
+    text = q.lower()
+    text = re.sub(r"[\r\n]+", " ", text)
+    text = re.sub(r"[^\w\s]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    for pref in sorted(_PREFIXES, key=len, reverse=True):
+        if text.startswith(pref + " "):
+            text = text[len(pref) + 1 :].strip()
+    for suf in sorted(_SUFFIXES, key=len, reverse=True):
+        if text.endswith(" " + suf):
+            text = text[: -(len(suf) + 1)].strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
 def _score_chunk(chunk: dict[str, Any], terms: list[str]) -> int:
     text = (chunk.get("chunk_text") or "").casefold()
     title = (chunk.get("document_title") or "").casefold()
@@ -82,6 +146,9 @@ def _pick_best_chunk(chunks: list[dict[str, Any]], question: str) -> dict[str, A
 async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
     """Pertanyaan diproses melalui pipeline hybrid."""
     from app.services.rag_service import NO_CONTEXT_ANSWER
+
+    # Normalisasi ringan untuk kurangi noise bahasa alami pasien.
+    question = _strip_noise(question)
 
     # ---------- Layer 0: safety ----------
     if _contains_emergency_keyword(question):
