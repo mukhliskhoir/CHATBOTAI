@@ -1,13 +1,15 @@
 """Hybrid router: jawab tanpa LLM bila memungkinkan; LLM hanya sebagai pelengkap.
 
 Pipeline:
-  1. Guardrail safety (emergency / medical advice) — tetap prioritas.
-  2. Deterministic keyword routing (existing).
-  3. Template response dari data terstruktur (jadwal / FAQ / generic chunk).
-  4. Keyword search sebagai pencarian lokal tanpa embedding.
-  5. LLM (embedding + generasi) hanya dijalankan jika mode sehat & langkah 1-4 gagal.
+  0. Guardrail safety (emergency / medical advice) — tetap prioritas.
+  1. Deterministic keyword routing (existing).
+  1.5 Metadata dispatcher (sinonim + prioritas kategori) — tangkap pertanyaan
+       yang lewat dari Layer 1 tapi sebenarnya ada jawaban deterministic di KB.
+  2. Template response dari data terstruktur (jadwal / FAQ / generic chunk).
+  3. Keyword search sebagai pencarian lokal tanpa embedding.
+  4. LLM (embedding + generasi) hanya dijalankan jika mode sehat & langkah 0-3 gagal.
 
-Semua langkah 2-4 berjalan 100% lokal tanpa token. LLM dipanggil hanya bila
+Semua langkah 1-3 berjalan 100% lokal tanpa token. LLM dipanggil hanya bila
 offline_detector.llm_available() True.
 """
 
@@ -16,6 +18,7 @@ import logging
 import re
 from typing import Any
 
+from app.services.dispatcher_service import _extract_clinic_terms, _template_for_chunk
 from app.services import response_templates as rt
 from app.services.keyword_search import search_kb_keyword
 from app.services.offline_detector import llm_available, record_failure, record_success
@@ -27,18 +30,6 @@ from app.services.router_service import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _extract_clinic_terms(question: str) -> list[str]:
-    """Ambil token yang kemungkinan nama klinik/dokter (bukan stopword)."""
-    stop = {
-        "jadwal", "dokter", "poli", "klinik", "praktek", "praktik", "jam",
-        "hari", "ini", "besok", "rsms", "rsud", "margono", "soekarjo",
-        "apakah", "bagaimana", "dimana", "berapa", "siapa", "kapan",
-        "spesialis", "tolong", "saya", "ingin", "tahu", "untuk", "ada", "drg",
-    }
-    tokens = re.findall(r"[a-z0-9]+", question.lower())
-    return [t for t in tokens if len(t) >= 3 and t not in stop]
 
 
 def _score_chunk(chunk: dict[str, Any], terms: list[str]) -> int:
@@ -86,69 +77,6 @@ def _pick_best_chunk(chunks: list[dict[str, Any]], question: str) -> dict[str, A
     if best_score == 0:
         return None
     return scored[0][1]
-
-
-def _template_for_chunk(chunk: dict[str, Any], question: str) -> str | None:
-    """Pilih template dari category_code dan isi chunk."""
-    category = (chunk.get("category_code") or "").upper()
-    title = (chunk.get("document_title") or "").casefold()
-    text = chunk.get("chunk_text") or ""
-    q = question.lower()
-
-    # Typed FAQ takes precedence even when its topic mentions doctors or IGD.
-    import json
-    try:
-        metadata = chunk.get("metadata_json") or {}
-        metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
-        metadata = metadata if isinstance(metadata, dict) else {}
-    except (ValueError, TypeError):
-        metadata = {}
-    if (
-        metadata.get("type") == "faq"
-        or category == "FAQ_RSMS"
-        or re.search(r"(?im)^\s*Pertanyaan\s*:.*\n\s*Jawaban\s*:", text)
-    ):
-        return rt.faq_fallback(text, metadata.get("topic", ""))
-
-    if metadata.get("type") == "doctor_schedule":
-        # Untuk pertanyaan nama dokter, tampilkan hanya baris dokter tersebut,
-        # bukan seluruh daftar klinik. Pertanyaan klinik tetap menampilkan semua.
-        if text:
-            doctor_terms = _extract_clinic_terms(question)
-            lines = [line for line in text.splitlines() if line.strip()]
-            header = lines[0] if lines else "Jadwal dokter"
-            matches = [
-                line for line in lines[1:]
-                if all(term in line.casefold() for term in doctor_terms)
-            ]
-            if matches:
-                focused = header + "\n" + "\n".join(matches)
-                return rt.jadwal_dokter(focused)
-        return rt.jadwal_klinik(text)
-
-    # Hours dispatch is based on typed/category + specific title/topic identity,
-    # never merely on the generic word "jam" in the user's question.
-    if category == "JAM_PELAYANAN":
-        if re.search(r"\b(besuk|kunjung|rawat inap)\b", title):
-            return rt.jam_kunjung(text)
-        if re.search(r"\b(loket|pendaftaran|registrasi)\b", title):
-            return rt.jam_pendaftaran(text)
-        if re.search(r"\b(rawat jalan|poliklinik|poli)\b", title):
-            return rt.jam_pelayanan(text)
-
-    if category == "INFO_RS" and re.search(r"\b(igd|gawat darurat)\b", title):
-        return rt.igd(text)
-
-    if category == "INFO_RS" and re.search(r"\bparkir\b", title):
-        return rt.parkir(text)
-
-    if category == "INFO_RS" and re.search(r"\b(lokasi|alamat|dimana)\b", q):
-        return rt.lokasi(text)
-
-    if category == "BPJS":
-        return rt.bpjs(text)
-
-    return rt.generic_answer(text)
 
 
 async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
@@ -264,6 +192,13 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                     "intent": "KNOWLEDGE_BASE",
                     "retrieval_status": "DETERMINISTIC",
                 }
+
+    # ---------- Layer 1.5: metadata dispatcher (sinonim + prioritas kategori) ----------
+    from app.services.dispatcher_service import dispatcher_service
+
+    dispatched = await dispatcher_service.fetch_and_dispatch(question)
+    if dispatched:
+        return dispatched
 
     # ---------- Layer 2: keyword search (lokal, tanpa embedding) ----------
     # Alias tarif yang singkat harus memilih FAQ tarif resmi yang sama. Jangan
