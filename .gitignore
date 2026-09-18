@@ -39,3 +39,4 @@ doctor_schedule_preview.json
 app/storage/uploads/*
 !app/storage/uploads/.gitkeep
 DARA.jpeg
+backups/
