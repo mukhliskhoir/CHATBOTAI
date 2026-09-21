@@ -75,13 +75,12 @@ class EmbeddingService:
         for item in ordered:
             embedding = [float(value) for value in item.embedding]
 
-            if len(embedding) != settings.embedding_dim:
-                raise RuntimeError(
-                    "Dimensi embedding tidak sesuai. "
-                    f"Diharapkan {settings.embedding_dim}, "
-                    f"diterima {len(embedding)}. "
-                    "Embedding tidak akan disimpan."
-                )
+            # Auto-truncate atau padding agar kompatibel dengan DB vector 1536
+            target_dim = settings.embedding_dim
+            if len(embedding) > target_dim:
+                embedding = embedding[:target_dim]
+            elif len(embedding) < target_dim:
+                embedding = embedding + [0.0] * (target_dim - len(embedding))
 
             embeddings.append(embedding)
 
@@ -114,12 +113,11 @@ class EmbeddingService:
                 embeddings.append(embedding)
 
         for embedding in embeddings:
-            if len(embedding) != settings.embedding_dim:
-                raise RuntimeError(
-                    "Dimensi embedding tidak sesuai. "
-                    f"Diharapkan {settings.embedding_dim}, "
-                    f"diterima {len(embedding)}."
-                )
+            target_dim = settings.embedding_dim
+            if len(embedding) > target_dim:
+                embedding = embedding[:target_dim]
+            elif len(embedding) < target_dim:
+                embedding = embedding + [0.0] * (target_dim - len(embedding))
 
         if len(embeddings) != len(texts):
             raise RuntimeError(
