@@ -108,6 +108,9 @@ class DispatcherService:
         "jadwal": "jadwal",
         "praktik": "jadwal",
         "praktek": "jadwal",
+        "rawat jalan": "jadwal",
+        "poli": "jadwal",
+        "klinik": "jadwal",
         "besuk": "jam_besuk",
         "jenguk": "jam_besuk",
         "kunjung": "jam_besuk",
@@ -159,7 +162,7 @@ class DispatcherService:
     def _normalize(self, question: str) -> str:
         q = question.lower()
         for syn, canonical in sorted(self.SYNONYMS.items(), key=lambda x: -len(x[0])):
-            q = q.replace(syn, canonical)
+            q = re.sub(r"\b" + re.escape(syn) + r"\b", canonical, q)
         return q
 
     def _question_hash(self, question: str) -> str:
