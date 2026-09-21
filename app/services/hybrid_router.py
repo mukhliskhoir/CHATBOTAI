@@ -312,6 +312,33 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                 "retrieval_status": "KEYWORD_MATCH",
             }
 
+    # ---------- Layer 2.5: intent classifier (LLM ringan) ----------
+    from app.services.intent_classifier import intent_classifier
+
+    cls = await intent_classifier.classify(question)
+    if cls.get("confidence", 0.0) >= 0.7 and cls.get("intent") not in {
+        "OUT_OF_SCOPE",
+        "MEDICAL_ADVICE",
+        "EMERGENCY",
+    }:
+        entity = cls.get("entity", "") or question
+        keyword_hits = await asyncio.to_thread(search_kb_keyword, entity, 3)
+        if keyword_hits:
+            best = keyword_hits[0]
+            answer = _template_for_chunk(best, question) if best else None
+            if answer:
+                return {
+                    "answer": answer,
+                    "sources": [
+                        {
+                            "document_title": best.get("document_title"),
+                            "source_name": best.get("source_name"),
+                        }
+                    ],
+                    "intent": cls.get("intent", "KNOWLEDGE_BASE"),
+                    "retrieval_status": "CLASSIFIER_ROUTED",
+                }
+
     # ---------- Layer 3: LLM (jika sehat) ----------
     if llm_available():
         try:
