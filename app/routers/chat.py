@@ -1,4 +1,6 @@
 import asyncio
+import os
+from pathlib import Path
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
@@ -17,6 +19,16 @@ router = APIRouter(
     tags=["Chatbot"],
 )
 
+_BASE_DIR = Path(__file__).resolve().parent.parent
+_DEBUG_LOG = _BASE_DIR / "logs" / "chat_debug.log"
+
+def _ensure_debug_log_path() -> Path:
+    try:
+        _DEBUG_LOG.parent.mkdir(parents=True, exist_ok=True)
+        return _DEBUG_LOG
+    except Exception:
+        return _BASE_DIR / "chat_debug.log"
+
 
 def _client_ip(request: Request) -> str:
     if request.client:
@@ -24,12 +36,17 @@ def _client_ip(request: Request) -> str:
     return "unknown"
 
 
+
 @router.post("/chat")
 async def chat(payload: ChatRequest, request: Request):
     client_ip = _client_ip(request)
 
-    with open(r'C:\Apps\AI-RAG-RSMS\chat_debug.log', 'a') as f:
-        f.write(f"CHAT ENDPOINT HIT: {repr(payload.message)}\n")
+    debug_path = _ensure_debug_log_path()
+    try:
+        with open(debug_path, 'a', encoding='utf-8') as f:
+            f.write(f"CHAT ENDPOINT HIT: {repr(payload.message)}\n")
+    except Exception:
+        pass
 
     # Rate limiting harus terjadi sebelum pemanggilan embedding / gateway AI.
     rate_limiter.check(client_ip)

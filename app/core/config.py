@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     db_driver: str = "ODBC Driver 18 for SQL Server"
     db_trusted_connection: str = "yes"
     db_trust_server_certificate: str = "yes"
+    db_user: str = ""
+    db_password: str = ""
 
     # Portal Admin
     admin_username: str
@@ -24,6 +26,8 @@ class Settings(BaseSettings):
     router_api_key: str
     router_model: str = "SmartDev"
     router_fallback_model: str = ""
+    # Jalur rewrite query pakai combo cepat sendiri; kosong = ikut router_model.
+    rewrite_model: str = ""
 
     # Embedding
     embedding_provider: str = "openai"
@@ -52,6 +56,10 @@ class Settings(BaseSettings):
     timeout_llm_s: float = 7.0
     timeout_deterministic_llm_s: float = 2.5
     timeout_total_s: float = 10.0
+    # Rewrite query LLM (Layer 2.5): timeout keras + token kecil agar output
+    # singkat dan tidak menggerogoti deadline total.
+    timeout_rewrite_s: float = 4.0
+    rewrite_max_tokens: int = 128
 
     # Guardrail, Rate Limit, dan Audit
     chat_rate_limit_requests: int = 20
@@ -72,7 +80,9 @@ class Settings(BaseSettings):
         path = Path(self.upload_dir)
 
         if not path.is_absolute():
-            project_root = Path(__file__).resolve().parents[1]
+            # relatif terhadap ROOT proyek (bukan package app/) agar file fisik
+            # cocok dengan kolom source_reference di DB (konsistensi re-ingest).
+            project_root = Path(__file__).resolve().parents[2]
             path = project_root / path
 
         path.mkdir(parents=True, exist_ok=True)

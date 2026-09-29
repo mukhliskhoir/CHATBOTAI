@@ -34,7 +34,7 @@ class ChatService:
         # tanpa retry senyap yang mengalikan latensi.
         transport_timeout = httpx.Timeout(
             settings.timeout_llm_s + 1.0,
-            connect=1.0,
+            connect=settings.timeout_llm_s,
         )
         self.client = OpenAI(
             base_url=settings.router_base_url,
@@ -47,15 +47,35 @@ class ChatService:
         self.temperature = settings.chat_temperature
         self.max_tokens = settings.chat_max_tokens
 
-    def _generate_sync(self, messages: list, model: str) -> str:
+    def _generate_sync(self, messages: list, model: str, max_tokens: int | None = None) -> str:
         response = self.client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=self.temperature,
-            max_tokens=self.max_tokens,
+            max_tokens=max_tokens or self.max_tokens,
         )
         content = response.choices[0].message.content
         return content.strip() if content else "Maaf, gagal menghasilkan jawaban."
+
+    def for_timeout(self, timeout_s: float) -> "ChatService":
+        """Salinan ringan service dengan transport timeout keras sendiri.
+
+        Dipakai jalur yang butuh deadline lebih pendek dari timeout_llm_s
+        (mis. rewrite query) agar thread worker tidak menggantung lama
+        setelah asyncio.wait_for membatalkan task.
+        """
+        clone = ChatService.__new__(ChatService)
+        clone.client = OpenAI(
+            base_url=settings.router_base_url,
+            api_key=settings.router_api_key,
+            timeout=httpx.Timeout(timeout_s + 0.5, connect=min(2.0, timeout_s)),
+            max_retries=0,
+        )
+        clone.primary_model = self.primary_model
+        clone.fallback_model = self.fallback_model
+        clone.temperature = self.temperature
+        clone.max_tokens = self.max_tokens
+        return clone
 
     async def _call_with_model(self, messages: list, model: str) -> str:
         return await asyncio.wait_for(

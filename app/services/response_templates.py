@@ -224,6 +224,43 @@ def faq_fallback(chunk_text: str, topic: str = "") -> str:
     return chunk_text.strip()
 
 
+_TARIF_FIELD_LABELS = [
+    ("rata-rata total iur naik kelas", "Rata-rata iur (tambahan bayar)"),
+    ("rata-rata biaya rs", "Rata-rata biaya RS"),
+    ("rata-rata biaya cbg", "Rata-rata biaya CBG INA-CBGs"),
+    ("rata-rata los", "Rata-rata lama perawatan"),
+    ("jumlah pasien", "Basis data"),
+]
+
+
+def tarif_naik_kelas(chunk_text: str) -> str:
+    """Format satu kartu rute naik kelas jadi jawaban ringkas per-field."""
+    fields = {}
+    for line in chunk_text.splitlines():
+        m = re.match(r"^\s*([^:]+):\s*(.+)$", line)
+        if m:
+            fields[m.group(1).strip().lower()] = m.group(2).strip()
+    route = fields.get("rute", "").replace("KELAS ", "")
+    combos = fields.get("kombinasi diagnosis", "")
+    lines = [f"Estimasi biaya naik kelas {route} di RSUD Margono:"]
+    for key, label in _TARIF_FIELD_LABELS:
+        val = fields.get(key)
+        if not val:
+            continue
+        if key == "jumlah pasien":
+            val = f"{val} pasien ({combos} kombinasi diagnosis)" if combos else f"{val} pasien"
+        lines.append(f"• {label}: {val}")
+    lines.append("\nCatatan: rata-rata tertimbang data April-Juni 2026. ESTIMASI - BUKAN TAGIHAN FINAL; biaya pasti tergantung penyakit/diagnosis dan tindakan.")
+    return "\n".join(lines)
+
+
+def tarif_naik_kelas_list(rute: list[str]) -> str:
+    lines = ["Estimasi iur rata-rata naik kelas di RSUD Margono (data April-Juni 2026):"]
+    lines += [f"• {r}" for r in rute]
+    lines.append("\nSebutkan rutenya (mis. naik kelas II ke VIP B) untuk detail biaya RS, CBG, iur, dan lama perawatan. ESTIMASI - BUKAN TAGIHAN FINAL.")
+    return "\n".join(lines)
+
+
 def generic_answer(chunk_text: str) -> str:
     # Preserve narrative fragments verbatim; do not invent or truncate summaries.
     return chunk_text.strip()

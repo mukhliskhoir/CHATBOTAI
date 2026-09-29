@@ -7,7 +7,9 @@ Pipeline:
        yang lewat dari Layer 1 tapi sebenarnya ada jawaban deterministic di KB.
   2. Template response dari data terstruktur (jadwal / FAQ / generic chunk).
   3. Keyword search sebagai pencarian lokal tanpa embedding.
-  4. LLM (embedding + generasi) hanya dijalankan jika mode sehat & langkah 0-3 gagal.
+  4. LLM rewrite query (jika Layer 0-3 gagal) — perbaiki query sebelum RAG.
+  5. RAG dengan query yang sudah di-rewrite (embedding + generasi).
+  6. LLM fallback dengan guardrail ketat (jika RAG tidak menemukan konteks).
 
 Semua langkah 1-3 berjalan 100% lokal tanpa token. LLM dipanggil hanya bila
 offline_detector.llm_available() True.
@@ -18,6 +20,8 @@ import logging
 import re
 from typing import Any
 
+from app.core.config import settings
+from app.services.chat_service import ChatService, chat_service
 from app.services.dispatcher_service import _extract_clinic_terms, _template_for_chunk
 from app.services import response_templates as rt
 from app.services.keyword_search import search_kb_keyword
@@ -143,6 +147,138 @@ def _pick_best_chunk(chunks: list[dict[str, Any]], question: str) -> dict[str, A
     return scored[0][1]
 
 
+_LLM_REWRITE_PROMPT = (
+    "Anda adalah penulis query untuk chatbot informasi rumah sakit.\n"
+    "Tugas: perbaiki pertanyaan pengguna menjadi kalimat pencarian yang jelas,\n"
+    "lancar, dan tetap dalam bahasa Indonesia.\n"
+    "Jangan menambahkan informasi baru. Jangan menjawab pertanyaan.\n"
+    "Hanya keluarkan query yang sudah diperbaiki."
+)
+
+
+_LLM_FALLBACK_SYSTEM = (
+    "Anda adalah asisten informasi RSUD Prof. Dr. Margono Soekarjo.\n"
+    "Jawab HANYA informasi umum rumah sakit yang pasti benar.\n"
+    "JANGAN memberikan diagnosis, resep, dosis obat, atau keputusan medis.\n"
+    "Jika tidak yakin, katakan: 'Silakan hubungi bagian informasi RS.'\n"
+    "Jawab singkat, maksimal 3 kalimat."
+)
+
+
+# Circuit breaker khusus rewrite: gateway lambat -> berhenti membayar timeout
+# per pesan. Hitung terpisah dari offline_detector (yang fokus generation).
+_rewrite_failures = 0
+_rewrite_skip_until = 0.0
+_REWRITE_FAIL_THRESHOLD = 3
+_REWRITE_COOLDOWN_S = 120.0
+
+
+async def _rewrite_query_with_llm(question: str) -> str:
+    """Perbaiki query bebas menjadi query pencarian yang lebih jelas.
+
+    Gagal/timeout tidak membatalkan pipeline: query asli dikembalikan apa
+    adanya. Kegagalan beruntun memicu cooldown lokal agar pesan berikutnya
+    tidak ikut menunggu.
+    """
+    global _rewrite_failures, _rewrite_skip_until
+    import time
+
+    if not llm_available():
+        return question
+    if time.monotonic() < _rewrite_skip_until:
+        logger.info("LLM rewrite skipped (rewrite circuit open)")
+        return question
+
+    # Transport untuk jalur ini memakai timeout rewrite, bukan timeout_llm_s=20s,
+    # supaya thread to_thread tidak menggantung lama setelah task dibatalkan.
+    try:
+        client = chat_service.for_timeout(settings.timeout_rewrite_s)
+        response = await asyncio.wait_for(
+            asyncio.to_thread(
+                client._generate_sync,
+                [
+                    {"role": "system", "content": _LLM_REWRITE_PROMPT},
+                    {"role": "user", "content": question},
+                ],
+                settings.rewrite_model or client.primary_model,
+                settings.rewrite_max_tokens,
+            ),
+            timeout=settings.timeout_rewrite_s,
+        )
+        rewritten = (response or "").strip()
+    except asyncio.TimeoutError:
+        _rewrite_failures += 1
+        if _rewrite_failures >= _REWRITE_FAIL_THRESHOLD:
+            _rewrite_skip_until = time.monotonic() + _REWRITE_COOLDOWN_S
+            _rewrite_failures = 0
+            logger.warning(
+                "LLM rewrite circuit OPEN: skip %.0fs (%d kegagalan beruntun)",
+                _REWRITE_COOLDOWN_S, _REWRITE_FAIL_THRESHOLD + _rewrite_failures,
+            )
+        logger.warning(
+            "LLM rewrite TIMEOUT >%.1fs (%d/%d beruntun) query=%r",
+            settings.timeout_rewrite_s, _rewrite_failures, _REWRITE_FAIL_THRESHOLD,
+            question[:60],
+        )
+        return question
+    except Exception as exc:
+        _rewrite_failures += 1
+        if _rewrite_failures >= _REWRITE_FAIL_THRESHOLD:
+            _rewrite_skip_until = time.monotonic() + _REWRITE_COOLDOWN_S
+            _rewrite_failures = 0
+        logger.warning(
+            "LLM rewrite FAILED %s: %r (%d/%d beruntun) query=%r",
+            type(exc).__name__, str(exc)[:150], _rewrite_failures,
+            _REWRITE_FAIL_THRESHOLD, question[:60],
+        )
+        return question
+
+    _rewrite_failures = 0
+    if rewritten:
+        return rewritten
+    return question
+
+
+async def _llm_fallback_with_guardrail(question: str) -> dict[str, Any]:
+    """Jawab pertanyaan bebas yang tidak ada di KB dengan guardrail ketat."""
+    if not llm_available():
+        return {
+            "answer": rt.not_found(),
+            "sources": [],
+            "intent": "KNOWLEDGE_BASE",
+            "retrieval_status": "OFFLINE_FALLBACK",
+        }
+    try:
+        service = ChatService()
+        answer = await asyncio.wait_for(
+            asyncio.to_thread(
+                service._generate_sync,
+                [
+                    {"role": "system", "content": _LLM_FALLBACK_SYSTEM},
+                    {"role": "user", "content": question},
+                ],
+                service.primary_model,
+            ),
+            timeout=settings.timeout_llm_s,
+        )
+        record_success()
+        return {
+            "answer": answer or rt.not_found(),
+            "sources": [],
+            "intent": "KNOWLEDGE_BASE",
+            "retrieval_status": "LLM_FALLBACK",
+        }
+    except Exception as exc:
+        record_failure(context=str(exc)[:120])
+        logger.warning(f"LLM fallback failed: {exc}")
+        return {
+            "answer": rt.not_found(),
+            "sources": [],
+            "intent": "KNOWLEDGE_BASE",
+            "retrieval_status": "OFFLINE_FALLBACK",
+        }
+
+
 async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
     """Pertanyaan diproses melalui pipeline hybrid."""
     from app.services.rag_service import NO_CONTEXT_ANSWER
@@ -150,7 +286,7 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
     # Normalisasi ringan untuk kurangi noise bahasa alami pasien.
     question = _strip_noise(question)
 
-    # ---------- Layer 0: safety ----------
+    # ---------- Layer 0: safety (diproses duluan pada teks mentah/stripped) ----------
     if _contains_emergency_keyword(question):
         routed = answer_for_intent("EMERGENCY")
         if routed:
@@ -221,19 +357,22 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                 focused = header + '\n' + '\n'.join(doctor_lines)
                 matches.append((chunk, header, rt._format_jadwal_from_chunk(focused)))
         if not matches:
-            return {"answer": "Maaf, saya belum menemukan jadwal yang cocok. Mohon sebutkan nama dokter atau spesialis/klinik yang lebih lengkap. Jadwal tidak akan saya ambil dari klinik lain.", "sources": [], "intent": "KNOWLEDGE_BASE", "retrieval_status": "NO_CONTEXT"}
-        # Satu unit -> jawaban jadwal biasa; beberapa unit -> satu pengantar,
-        # blok terformat per unit, satu penutup konfirmasi (tanpa duplikasi).
-        if len(matches) == 1:
-            answer = f"Berikut jadwal kliniknya:\n\n{matches[0][2]}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
+            # Lanjut ke Layer 1 (deterministic routing) daripada return NO_CONTEXT
+            # di tengah pipeline.
+            pass
         else:
-            body = "\n\n".join(formatted for _, _, formatted in matches)
-            answer = f"Berikut jadwal kliniknya:\n\n{body}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
-        sources = [
-            {"document_title": c.get('document_title'), "source_name": c.get('source_name')}
-            for c, _, _ in matches
-        ]
-        return {"answer": answer, "sources": sources, "intent": "KNOWLEDGE_BASE", "retrieval_status": "DETERMINISTIC"}
+            # Satu unit -> jawaban jadwal biasa; beberapa unit -> satu pengantar,
+            # blok terformat per unit, satu penutup konfirmasi (tanpa duplikasi).
+            if len(matches) == 1:
+                answer = f"Berikut jadwal kliniknya:\n\n{matches[0][2]}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
+            else:
+                body = "\n\n".join(formatted for _, _, formatted in matches)
+                answer = f"Berikut jadwal kliniknya:\n\n{body}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
+            sources = [
+                {"document_title": c.get('document_title'), "source_name": c.get('source_name')}
+                for c, _, _ in matches
+            ]
+            return {"answer": answer, "sources": sources, "intent": "KNOWLEDGE_BASE", "retrieval_status": "DETERMINISTIC"}
 
     # ---------- Layer 1: deterministic routing (existing) ----------
     route = try_deterministic_kb_route(question)
@@ -312,39 +451,20 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                 "retrieval_status": "KEYWORD_MATCH",
             }
 
-    # ---------- Layer 2.5: intent classifier (LLM ringan) ----------
-    from app.services.intent_classifier import intent_classifier
+    # ---------- Layer 2.5: rewrite LLM hanya untuk query yang lolos layer lokal ----------
+    # Layer 0-2 menjawab deterministik tanpa token; rewrite (timeout/4 dtk) baru
+    # dibayar oleh pertanyaan bebas yang benar-benar butuh RAG/LLM.
+    rewritten = await _rewrite_query_with_llm(question)
+    question = rewritten if rewritten != question else question
 
-    cls = await intent_classifier.classify(question)
-    if cls.get("confidence", 0.0) >= 0.7 and cls.get("intent") not in {
-        "OUT_OF_SCOPE",
-        "MEDICAL_ADVICE",
-        "EMERGENCY",
-    }:
-        entity = cls.get("entity", "") or question
-        keyword_hits = await asyncio.to_thread(search_kb_keyword, entity, 3)
-        if keyword_hits:
-            best = keyword_hits[0]
-            answer = _template_for_chunk(best, question) if best else None
-            if answer:
-                return {
-                    "answer": answer,
-                    "sources": [
-                        {
-                            "document_title": best.get("document_title"),
-                            "source_name": best.get("source_name"),
-                        }
-                    ],
-                    "intent": cls.get("intent", "KNOWLEDGE_BASE"),
-                    "retrieval_status": "CLASSIFIER_ROUTED",
-                }
-
-    # ---------- Layer 3: LLM (jika sehat) ----------
     if llm_available():
         try:
             result = await rag_fallback(question)
             status = result.get("retrieval_status")
-            if status == "ERROR":
+            if status == "NO_CONTEXT":
+                # Lanjut ke LLM fallback dengan guardrail
+                pass
+            elif status == "ERROR":
                 record_failure(context="RAG returned ERROR")
                 return {
                     "answer": rt.not_found(),
@@ -352,15 +472,19 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
                     "intent": "KNOWLEDGE_BASE",
                     "retrieval_status": "OFFLINE_FALLBACK",
                 }
-            record_success()
-            return result
+            else:
+                record_success()
+                return result
         except Exception as exc:
             record_failure(context=str(exc)[:120])
-            logger.warning(f"LLM path failed, fall back to offline: {exc}")
-    else:
-        logger.info("LLM circuit open; hybrid offline path used")
+            logger.warning(f"LLM RAG failed, fall back to LLM fallback: {exc}")
 
-    # ---------- Layer 4: offline fallback ----------
+    # ---------- Layer 4: LLM fallback dengan guardrail ----------
+    fallback = await _llm_fallback_with_guardrail(question)
+    if fallback.get("retrieval_status") != "OFFLINE_FALLBACK":
+        return fallback
+
+    # ---------- Layer 5: offline fallback ----------
     return {
         "answer": rt.not_found(),
         "sources": [],

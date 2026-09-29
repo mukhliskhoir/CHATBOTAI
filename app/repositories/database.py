@@ -6,11 +6,20 @@ from app.core.config import settings
 
 
 def build_connection_string() -> str:
+    if settings.db_trusted_connection.lower() in ("yes", "true", "1"):
+        return (
+            f"DRIVER={{{settings.db_driver}}};"
+            f"SERVER={settings.db_server};"
+            f"DATABASE={settings.db_database};"
+            f"Trusted_Connection=yes;"
+            f"TrustServerCertificate={settings.db_trust_server_certificate};"
+        )
     return (
         f"DRIVER={{{settings.db_driver}}};"
         f"SERVER={settings.db_server};"
         f"DATABASE={settings.db_database};"
-        f"Trusted_Connection={settings.db_trusted_connection};"
+        f"UID={settings.db_user};"
+        f"PWD={settings.db_password};"
         f"TrustServerCertificate={settings.db_trust_server_certificate};"
     )
 

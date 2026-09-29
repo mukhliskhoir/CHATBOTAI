@@ -4,6 +4,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import settings
 from app.repositories.database import get_connection
@@ -16,6 +17,9 @@ app = FastAPI(
     title="AI RAG RSMS",
     version="1.0.0",
 )
+
+# Proxy headers middleware untuk mendeteksi IP asli client dibalik Caddy/reverse proxy
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # Middleware untuk sesi
 app.add_middleware(
@@ -90,7 +94,7 @@ def admin_login(
     """Proses Login Admin."""
     # Dummy validator: Ganti dengan implementasi nyata.
     def credentials_are_valid(user, pwd):
-        return user == "admin" and pwd == "password123"
+        return user == settings.admin_username and pwd == settings.admin_password
 
     if not credentials_are_valid(username, password):
         return templates.TemplateResponse(
@@ -127,6 +131,20 @@ def admin_portal(request: Request):
 @app.get("/chat", response_class=HTMLResponse)
 def chat_page(request: Request):
     """Halaman chat untuk publik."""
+    return templates.TemplateResponse(
+        request,
+        "chat.html",
+        {},
+    )
+
+@app.get("/chatbot", response_class=RedirectResponse)
+def chatbot_root(request: Request):
+    """Alias publik /chatbot -> /chatbot/."""
+    return RedirectResponse(url="/chatbot/", status_code=307)
+
+@app.get("/chatbot/", response_class=HTMLResponse)
+def chatbot_page(request: Request):
+    """Alias publik /chatbot/ yang langsung menampilkan halaman chat."""
     return templates.TemplateResponse(
         request,
         "chat.html",

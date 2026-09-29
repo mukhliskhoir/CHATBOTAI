@@ -87,8 +87,19 @@ def try_deterministic_kb_route(message: str) -> tuple[str, str | None] | None:
     if re.search(r"\b(rawat\s+jalan|poliklinik|poli)\b", q) and re.search(r"\b(jam|waktu|buka|tutup)\b", q):
         return ("JAM_PELAYANAN", "poliklinik")
 
-    # Jam besuk / kunjungan rawat inap, termasuk istilah sehari-hari.
-    if re.fullmatch(r"(?:jam\s+)?(?:besuk|jenguk|kunjungan(?:\s+pasien)?)\??", q) or re.search(r"\b(jam\s*besuk|jam\s*kunjung|waktu\s*kunjung|besuk\s*pasien|kunjung\s*rawat\s*inap)\b", q):
+    # Jam besuk / kunjungan / tilik rawat inap, termasuk istilah sehari-hari.
+    if (
+        re.fullmatch(r"(?:jam\s+)?(?:besuk|jenguk|kunjungan(?:\s+pasien)?)\??", q)
+        or re.search(
+            r"\b(jam\s*besuk|jam\s*kunjung(an)?|waktu\s*kunjung(an)?|besuk\s*pasien|kunjung(an)?\s*rawat\s*inap|kunjungan\s+rawat\s+inap|kunjungan\s+inap|jam\s*rawat\s*inap|jam\s*tilik)\b",
+            q,
+        )
+        or ("kunjungan" in q and "inap" in q)
+        or ("besuk" in q and "inap" in q)
+        or ("tilik" in q and "inap" in q)
+        or ("rawat inap" in q and any(w in q for w in ["jam", "waktu", "kapan", "tilik", "besuk", "jenguk", "kunjungan"]))
+        or ("rawat inap" in q and not any(w in q for w in ["tarif", "kamar", "biaya", "kelas", "icu", "pendaftaran", "syarat", "ketentuan"]))
+    ):
         return ("JAM_PELAYANAN", "besuk")
 
     # Permintaan layanan IGD singkat; kondisi medis darurat tetap ditangani

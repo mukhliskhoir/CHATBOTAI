@@ -13,9 +13,14 @@ def _extract_clinic_terms(question: str) -> list[str]:
     """Ambil token yang kemungkinan nama klinik/dokter (bukan stopword)."""
     stop = {
         "jadwal", "dokter", "poli", "klinik", "praktek", "praktik", "jam",
-        "hari", "ini", "besok", "rsms", "rsud", "margono", "soekarjo",
+        "hari", "besok", "rsms", "rsud", "margono", "soekarjo",
         "apakah", "bagaimana", "dimana", "berapa", "siapa", "kapan",
         "spesialis", "tolong", "saya", "ingin", "tahu", "untuk", "ada", "drg",
+        "apa", "saja", "yang", "dengan", "untuk", "dari", "ke", "di", "pada",
+        "adalah", "ini", "itu", "bisa", "mau", "tanya", "bertanya", "nanya",
+        "terkait", "info", "informasi", "mohon", "tolong", "apakah", "ya",
+        "dong", "nih", "sih", "ga", "gimana", "bagaimana", "kok", "tentang",
+        "punya", "nama", "kamu", "anda",
     }
     tokens = re.findall(r"[a-z0-9]+", question.lower())
     return [t for t in tokens if len(t) >= 3 and t not in stop]
@@ -75,6 +80,9 @@ def _template_for_chunk(chunk: dict[str, Any], question: str) -> str | None:
     if category == "BPJS":
         return rt.bpjs(text)
 
+    if metadata.get("type") == "tarif_naik_kelas":
+        return rt.tarif_naik_kelas(text)
+
     return rt.generic_answer(text)
 
 
@@ -87,6 +95,7 @@ class DispatcherService:
 
     CATEGORY_PRIORITY = [
         "FAQ_RSMS",
+        "HARGA_TARIF",
         "JADWAL_DOKTER",
         "JAM_PELAYANAN",
         "BPJS",
@@ -181,6 +190,12 @@ class DispatcherService:
             return {}
 
     def _category_for_question(self, normalized_q: str) -> str | None:
+        # "naik kelas / kenaikan kelas / iur / VIP" = pertanyaan tarif rute kelas:
+        # JANGAN direbut FAQ_RSMS/BPJS, arahkan ke dokumen HARGA_TARIF.
+        if re.search(r"\b(naik kelas|kenaikan kelas|iur)\b", normalized_q) or (
+                re.search(r"\bnaik\b", normalized_q) and re.search(r"\bkelas\b", normalized_q)) or (
+                re.search(r"\b(vip|vvip)\b", normalized_q) and re.search(r"\b(biaya|tarif|naik|iur)\b", normalized_q)):
+            return "HARGA_TARIF"
         if re.search(r"\b(lokasi|kontak|alamat|telepon|nomor)\b", normalized_q):
             return "INFO_RS"
         if re.search(r"\b(parkir)\b", normalized_q):
@@ -201,6 +216,63 @@ class DispatcherService:
             return "FAQ_RSMS"
         return None
 
+    _ROMAN_ALT = {"1": "i", "2": "ii", "3": "iii", "i": "1", "ii": "2", "iii": "3"}
+
+    def _cls_in_q(self, cls: str, q: str) -> bool:
+        """Kelas 'II'/'I'/'VIP A'/'VVIP B' muncul tidaknya di pertanyaan (roman|angka)."""
+        m = re.match(r"^(VVIP|VIP)?\s*([IVX]+|[1-9])?\s*([AB])?$", cls.strip().upper())
+        if not m or not (m.group(1) or m.group(2) or m.group(3)):
+            return False
+        lv, base, var = m.groups()
+        if lv and not re.search(rf"(?<![a-z]){lv.lower()}(?![a-z])", q):
+            return False
+        if base:
+            b = base.lower()
+            alts = {b, self._ROMAN_ALT.get(b, b)}
+            if not any(re.search(rf"(?<![a-z0-9]){a}(?![a-z0-9])", q) for a in alts):
+                return False
+        if var and not re.search(rf"(?<![a-z]){var.lower()}(?![a-z])", q):
+            return False
+        return True
+
+    def _tarif_route_asked(self, question: str) -> bool:
+        """Pertanyaan menyebut rute tujuan spesifik (ke kelas X / ke VIP / ke 1)?"""
+        return bool(re.search(r"\bke\s+(?:kelas\s+)?([ivx]{1,4}|[1-9]|vip|vvip)\b", question.casefold()))
+
+    def _match_tarif_routes(self, question: str, rute_chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Semua chunk tarif yang rute-TUJUAN-nya disebut SETELAH kata 'ke'."""
+        q = re.sub(r"[^\w\s]", " ", question.casefold())
+        ks = list(re.finditer(r"\bke\b", q))
+        tail = q[ks[-1].end():] if ks else ""
+        scored = []
+        for c in rute_chunks:
+            meta = self._parse_metadata(c.get("metadata_json"))
+            route = meta.get("route") or ""
+            if "->" not in route:
+                continue
+            frm, to = route.split("->", 1)
+            if not tail or not self._cls_in_q(to, tail):
+                continue
+            scored.append((2 + (1 if self._cls_in_q(frm, q) else 0), c))
+        scored.sort(key=lambda x: -x[0])
+        if not scored:
+            return []
+        top = scored[0][0]
+        return [c for s, c in scored if s == top]
+
+    @staticmethod
+    def _tarif_iur_of(chunk: dict[str, Any]) -> str:
+        m = re.search(r"Total Iur naik kelas:\s*(.+)", chunk.get("chunk_text") or "")
+        return m.group(1).strip() if m else "?"
+
+    def _tarif_routes_brief(self, chunks: list[dict[str, Any]]) -> list[str]:
+        out = []
+        for c in chunks:
+            route = (self._parse_metadata(c.get("metadata_json")).get("route") or "").replace("->", " ke ")
+            if route:
+                out.append(f"{route} → iur ± {self._tarif_iur_of(c)}")
+        return out
+
     def _is_ambiguous(self, normalized_q: str) -> bool:
         tokens = set(re.findall(r"[a-z0-9_]+", normalized_q))
         return any(tok in self.SHORT_AMBIGUOUS for tok in tokens) and len(tokens) <= 3
@@ -215,10 +287,11 @@ class DispatcherService:
 
         normalized_q = self._normalize(question)
 
-        if self._is_ambiguous(normalized_q):
+        category_hint_early = self._category_for_question(normalized_q)
+        if category_hint_early != "HARGA_TARIF" and self._is_ambiguous(normalized_q):
             return None
 
-        category_hint = self._category_for_question(normalized_q)
+        category_hint = category_hint_early
         if not category_hint:
             return None
 
@@ -268,6 +341,32 @@ class DispatcherService:
                 scored.append((score, chunk))
             scored.sort(key=lambda x: x[0], reverse=True)
             best = scored[0][1] if scored and scored[0][0] > 0 else candidates[0]
+        elif chosen_cat == "HARGA_TARIF":
+            rute = [c for c in candidates
+                    if (self._parse_metadata(c.get("metadata_json")).get("type") == "tarif_naik_kelas")]
+            if rute:
+                matches = self._match_tarif_routes(question, rute)
+                if len(matches) == 1:
+                    best = matches[0]
+                elif matches:
+                    # beberapa rute cocok (mis. "ke VIP" tanpa asal) -> daftar ringkas
+                    ans = rt.tarif_naik_kelas_list(self._tarif_routes_brief(matches))
+                    return {"answer": ans,
+                            "sources": [{"document_title": candidates[0].get("document_title"),
+                                         "source_name": candidates[0].get("source_name")}],
+                            "intent": "KNOWLEDGE_BASE", "retrieval_status": "DISPATCHED"}
+                elif not self._tarif_route_asked(question):
+                    # pertanyaan generik: daftar semua rute + iurnya
+                    ans = rt.tarif_naik_kelas_list(self._tarif_routes_brief(rute))
+                    return {"answer": ans,
+                            "sources": [{"document_title": rute[0].get("document_title"),
+                                         "source_name": rute[0].get("source_name")}],
+                            "intent": "KNOWLEDGE_BASE", "retrieval_status": "DISPATCHED"}
+                else:
+                    return None  # tujuan disebut tapi tak dikenal -> biarkan RAG/LLM
+                best = matches[0] if matches else rute[0]
+            else:
+                best = candidates[0]
         else:
             best = candidates[0]
 
@@ -294,10 +393,12 @@ class DispatcherService:
         yang sesuai sinonim pertanyaan.
         """
         normalized_q = self._normalize(question)
-        if self._is_ambiguous(normalized_q):
+        category_hint = self._category_for_question(normalized_q)
+        # Ambiguitas kata tunggal tidak menghalangi rute tarif naik kelas —
+        # dispatcher punya pencocok rute sendiri yang lebih ketat dari "_is_ambiguous".
+        if category_hint != "HARGA_TARIF" and self._is_ambiguous(normalized_q):
             return None
 
-        category_hint = self._category_for_question(normalized_q)
         if not category_hint:
             return None
 
@@ -312,6 +413,9 @@ class DispatcherService:
 
         # Batasi jumlah kategori agar tidak over-fetch.
         categories_to_try = categories_to_try[:3]
+        # Kategori yang paling sesuai pertanyaan di-fetch DULUAN: jangan sampai
+        # kuota max_chunks habis dipakai kategori lain sebelum hint utama terbaca.
+        categories_to_try.sort(key=lambda c: c != category_hint)
 
         chunks: list[dict[str, Any]] = []
         for cat in categories_to_try:
@@ -328,6 +432,8 @@ class DispatcherService:
     def _category_matches(self, category: str, normalized_q: str) -> bool:
         if category == "FAQ_RSMS":
             return bool(re.search(r"\b(tarif|biaya|harga|pembayaran|bayar|cash|qris|debit|kartu)\b", normalized_q))
+        if category == "HARGA_TARIF":
+            return bool(re.search(r"\b(naik kelas|kenaikan kelas|iur)\b", normalized_q))
         if category == "JADWAL_DOKTER":
             return bool(re.search(r"\b(jadwal|dokter|dr|drg|spesialis|klinik|poli)\b", normalized_q))
         if category == "JAM_PELAYANAN":

@@ -166,7 +166,7 @@ async def _direct_kb_answer(category_code: str, title_keyword: str | None = None
             {"role": "system", "content": SYSTEM_PROMPT_NATURALIZE},
             {"role": "user", "content": (
                 f"INFORMASI DARI KNOWLEDGE BASE:\n{context_block}\n\n"
-                f"PERTANYAAN: {category_code}\n\n"
+                f"PERTANYAAN: {question}\n\n"
                 "Tuliskan jawaban yang natural, ramah, dan mudah dipahami "
                 "hanya dari informasi di atas. 3-6 kalimat, tanpa format Markdown."
             )},
@@ -186,6 +186,122 @@ async def _direct_kb_answer(category_code: str, title_keyword: str | None = None
         "sources": sources,
         "intent": "KNOWLEDGE_BASE",
         "retrieval_status": "DETERMINISTIC",
+    }
+
+
+async def _keyword_only_answer(question: str, status_tag: str) -> dict[str, Any] | None:
+    """Jalur penyelamat saat vektor/LLM gagal: pencarian leksikal lokal.
+
+    Dipakai ketika embedding timeout, retrieval vektor timeout, atau koneksi
+    gateway mati — chatbot harus tetap menjawab dari KB (jawaban template bisa
+    kurang luwes daripada hasil RAG penuh, tapi bukan 'kendala').
+    Import dilakukan dalam fungsi: dispatcher_service mengimpor modul ini di
+    level modul, sehingga import terbalik di sini akan berlingkar.
+
+    Dua tingkat: (1) keyword persis (aman, sama dengan Layer 2 hybrid_router);
+    (2) longgar >=60% token + unggul atas runner-up — hanya dipakai untuk
+    pertanyaan yang benar-benar lolos dari semua layer lain.
+    """
+    from app.services.keyword_search import search_kb_keyword, _tokens
+    from app.services.dispatcher_service import _template_for_chunk
+
+    async def _run(fn, arg):
+        return await asyncio.wait_for(asyncio.to_thread(fn, arg),
+                                      timeout=settings.timeout_retrieval_s)
+
+    hits: list[dict[str, Any]] = []
+    try:
+        hits = await _run(search_kb_keyword, question)
+    except Exception as exc:
+        logger.warning("KEYWORD FALLBACK ketat gagal (%s): %s", type(exc).__name__, str(exc)[:150])
+
+    if not hits:
+        # Tingkat longgar: skor overlap per chunk aktif.
+        def _loose_scan(q: str) -> list[dict[str, Any]]:
+            from app.repositories.database import db_connection
+            from app.services.keyword_search import _fields
+            qt_all = _tokens(q)
+            if len(qt_all) < 2:
+                return []
+            with db_connection() as conn:
+                cur = conn.cursor()
+                cur.execute('''
+                    SELECT ch.chunk_text, d.title AS document_title, s.source_name,
+                           ch.chunk_index, LOWER(c.category_code) AS category_code,
+                           ch.metadata_json, ch.chunk_id
+                    FROM rag.kb_chunks ch
+                    INNER JOIN rag.kb_documents d ON d.document_id = ch.document_id
+                    INNER JOIN rag.kb_categories c ON c.category_id = d.category_id
+                    LEFT JOIN rag.kb_sources s ON s.source_id = d.source_id
+                    WHERE ch.is_active = 1 AND d.is_active = 1
+                ''')
+                rows = cur.fetchall()
+            # Pass 1: token set per chunk + dokumen-frekuensi lokal utk IDF.
+            parsed = []
+            df: dict[str, int] = {}
+            for row in rows:
+                question_f, topic_f, answer_f, _ = _fields(row)
+                hay = _tokens(question_f) | _tokens(topic_f) | _tokens(answer_f) | _tokens(row[0] or '')
+                parsed.append((row, hay))
+                for t in qt_all & hay:
+                    df[t] = df.get(t, 0) + 1
+            scored = {}
+            for row, hay in parsed:
+                ov = len(qt_all & hay)
+                if ov >= 2 and ov / len(qt_all) >= 0.6:
+                    item = dict(zip(('chunk_text', 'document_title', 'source_name',
+                                     'chunk_index', 'category_code', 'metadata_json', 'chunk_id'), row))
+                    # Skor = jumlah IDF token yang cocok: kata langka di KB
+                    # ('naik', angka kelas) lebih menentukan daripada kata generik
+                    # ('biaya') yang muncul di FAQ mana pun.
+                    import math as _math
+                    base = sum(
+                        _math.log(len(rows) / (1 + df.get(t, 0)))
+                        for t in qt_all & hay
+                    )
+                    # Spesifisitas judul dokumen: 'Kelas' pada judul
+                    # 'Ringkasan Rute Kenaikan Kelas' mengalahkan 'FAQ RSMS'
+                    # yang judulnya netral — pemecah seri, bukan penambah skor.
+                    # Hanya token >=2 karakter: '1' di "Nomor FAQ: 1" bukan topik.
+                    boost = len({t for t in qt_all if len(t) >= 2}
+                                & _tokens(row[1] or ''))
+                    title = row[1] or ''
+                    cur_best = scored.get(title)
+                    if not cur_best or (ov, base, boost) > cur_best[:3]:
+                        scored[title] = (ov, base, boost, row[6], item)
+            # Peringkat antar dokumen berbeda, bukan antar chunk — beberapa chunk
+            # dari dokumen tarif yang sama tidak boleh saling membatalkan.
+            ranked = sorted(scored.values(), key=lambda e: (-e[0], -e[1], -e[2], e[3]))
+            # Seri sejati (ov, skor IDF, dan kekhususan judul sama rata) = ambigu
+            # antar dokumen berbeda -> tolak, jangan tebak.
+            if len(ranked) >= 2 and ranked[0][:3] == ranked[1][:3]:
+                return []
+            return [e[4] for e in ranked[:3]]
+        try:
+            hits = await _run(_loose_scan, question)
+            if hits:
+                status_tag = status_tag + "_LOOSE"
+        except Exception as exc:
+            logger.warning("KEYWORD FALLBACK longgar gagal (%s): %s", type(exc).__name__, str(exc)[:150])
+            hits = []
+
+    if not hits:
+        return None
+    best = hits[0]
+    answer = _template_for_chunk(best, question) or (best.get("chunk_text") or "").strip()[:1500]
+    if not answer:
+        return None
+    logger.info("KEYWORD FALLBACK [%s] answered dari '%s'", status_tag, best.get("document_title"))
+    return {
+        "answer": answer,
+        "sources": [
+            {
+                "document_title": best.get("document_title"),
+                "source_name": best.get("source_name"),
+            }
+        ],
+        "intent": "KNOWLEDGE_BASE",
+        "retrieval_status": status_tag,
     }
 
 
@@ -223,6 +339,10 @@ async def answer_question(message: str) -> dict[str, Any]:
         query_embedding = embeddings[0]
     except Exception as e:
         logger.error(f"EMBEDDING ERROR: {str(e)}", exc_info=True)
+        # Jalur penyelamat: tetap jawab via keyword lokal, jangan 'kendala'.
+        kb = await _keyword_only_answer(question, "KEYWORD_FALLBACK_EMBED")
+        if kb:
+            return kb
         return {
             "answer": GATEWAY_DOWN_ANSWER,
             "sources": [],
@@ -244,6 +364,10 @@ async def answer_question(message: str) -> dict[str, Any]:
         )
     except asyncio.TimeoutError:
         logger.error("RETRIEVAL timeout")
+        # Vektor search tidak sempat — coba leksikal lokal sebelum menyerah.
+        kb = await _keyword_only_answer(question, "KEYWORD_FALLBACK_RETRIEVAL")
+        if kb:
+            return kb
         return {
             "answer": GATEWAY_DOWN_ANSWER,
             "sources": [],
@@ -271,6 +395,27 @@ async def answer_question(message: str) -> dict[str, Any]:
         )
     except (asyncio.TimeoutError, Exception) as e:
         logger.error(f"LLM GENERATION TIMEOUT or error: {e}", exc_info=True)
+        # Konteks KB sudah ada di tangan; naturalisasi LLM gagal.
+        # Sampaikan teks chunk apa adanya — jawaban kasar lebih berguna
+        # daripada "kendala". FAQ dipangkas ke bagian Jawaban.
+        from app.services import response_templates as rt
+        raw_text = (relevant_results[0].get("chunk_text") or "").strip()
+        if raw_text:
+            if re.search(r"(?im)^\s*Jawaban\s*:", raw_text):
+                answer = rt.faq_fallback(raw_text, "")
+            else:
+                answer = raw_text[:1500]
+            if answer:
+                logger.info("RAW-CHUNK ANSWER (LLM generation gagal)")
+                return {
+                    "answer": answer,
+                    "sources": _build_sources(relevant_results[:1]),
+                    "intent": "KNOWLEDGE_BASE",
+                    "retrieval_status": "RAW_CONTEXT_FALLBACK",
+                }
+        kb = await _keyword_only_answer(question, "KEYWORD_FALLBACK_GEN")
+        if kb:
+            return kb
         return {
             "answer": GATEWAY_DOWN_ANSWER,
             "sources": [],
