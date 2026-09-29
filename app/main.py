@@ -18,6 +18,35 @@ app = FastAPI(
     version="1.0.0",
 )
 
+
+@app.on_event("startup")
+async def _warmup() -> None:
+    """Panaskan koneksi agar pasien pertama tidak membayar cold-start.
+
+    Terukur: embedding panggilan pertama setelah idle butuh ~3,1 dtk vs 0,6 dtk
+    saat panas (DNS/TCP/TLS + pemanasan gateway). DB remote pun butuh koneksi
+    baru. Jalan sebagai task latar — startup tidak pernah tertahan bila
+    gateway/DB sedang mati, dan kegagalan warm-up hanya dicatat.
+    """
+    import asyncio, logging
+
+    log = logging.getLogger("dara.warmup")
+
+    async def _run():
+        try:
+            await asyncio.to_thread(
+                __import__("app.services.embedding_service",
+                            fromlist=["embedding_service"]).embedding_service
+                .get_query_embedding, "warmup"
+            )
+            await asyncio.to_thread(get_connection)
+            log.info("WARMUP selesai (embedding+DB panas)")
+        except Exception as exc:
+            log.warning("WARMUP gagal (tidak fatal): %s: %s",
+                        type(exc).__name__, str(exc)[:120])
+
+    asyncio.create_task(_run())
+
 # Proxy headers middleware untuk mendeteksi IP asli client dibalik Caddy/reverse proxy
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 

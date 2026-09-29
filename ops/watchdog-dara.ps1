@@ -1,7 +1,8 @@
 ﻿# watchdog-dara.ps1 — penjaga uvicorn :8001, dijalankan tiap 1 menit oleh task DARA-Chatbot-Health
 # Aturan keselamatan:
 #  - TIDAK PERNAH menyentuh proses selain yang LISTENING di port 8001.
-#  - Aksi restart hanya setelah 2x probe gagal berturut-turut (hindari panik saat DB blinker).
+#  - Aksi restart hanya setelah 3x probe gagal berturut-turut (hindari panik saat DB blinker /
+#    server sibuk — 29 Sep terbukti restart prematur justru memutus koneksi pasien).
 #  - Cooldown: >=3 restart dalam 15 menit -> berhenti, tulis ALERT (bug kode tak akan sembuh oleh restart).
 #  - Tidak membaca/menulis DB; hanya HTTP localhost + file log.
 $ErrorActionPreference = 'SilentlyContinue'
@@ -33,7 +34,7 @@ if ($ok) {
 $st.fails = [int]$st.fails + 1
 WLog ("probe GAGAL {0}x berturut" -f $st.fails)
 
-if ($st.fails -lt 2) {
+if ($st.fails -lt 3) {
     $st | ConvertTo-Json -Compress | Set-Content $stfile -Encoding UTF8
     exit 0
 }
