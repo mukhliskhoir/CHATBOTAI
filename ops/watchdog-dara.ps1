@@ -1,6 +1,6 @@
-﻿# watchdog-dara.ps1 — penjaga uvicorn :8001, dijalankan tiap 1 menit oleh task DARA-Chatbot-Health
+﻿# watchdog-dara.ps1 — penjaga uvicorn :8002, dijalankan tiap 1 menit oleh task DARA-Chatbot-Health
 # Aturan keselamatan:
-#  - TIDAK PERNAH menyentuh proses selain yang LISTENING di port 8001.
+#  - TIDAK PERNAH menyentuh proses selain yang LISTENING di port 8002.
 #  - Aksi restart hanya setelah 3x probe gagal berturut-turut (hindari panik saat DB blinker /
 #    server sibuk — 29 Sep terbukti restart prematur justru memutus koneksi pasien).
 #  - Cooldown: >=3 restart dalam 15 menit -> berhenti, tulis ALERT (bug kode tak akan sembuh oleh restart).
@@ -16,7 +16,7 @@ function WLog([string]$m) { Add-Content -Path $wdlog -Value ("{0} {1}" -f (Get-D
 # probe
 $ok = $false
 try {
-    $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8001/health' -TimeoutSec 5 -UseBasicParsing
+    $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8002/health' -TimeoutSec 5 -UseBasicParsing
     if ($r.StatusCode -eq 200) { $ok = $true }
 } catch { $ok = $false }
 
@@ -42,13 +42,13 @@ if ($st.fails -lt 3) {
 # --- sudah 2x gagal: boleh bertindak ---
 $recent = @($st.restarts | Where-Object { ([datetime]$_ -gt (Get-Date).AddMinutes(-15)) })
 if ($recent.Count -ge 3) {
-    WLog '*** ALERT: 3+ restart dalam 15 menit — berhenti mencoba. Ini indikasi bug kode/config, cek uvicorn_8001.err dan panggil admin. ***'
+    WLog '*** ALERT: 3+ restart dalam 15 menit — berhenti mencoba. Ini indikasi bug kode/config, cek uvicorn_8002.err dan panggil admin. ***'
     $st | ConvertTo-Json -Compress | Set-Content $stfile -Encoding UTF8
     exit 0
 }
 
-WLog 'restart: mematikan hanya proses yang listen di port 8001'
-$conns = Get-NetTCPConnection -LocalPort 8001 -State Listen
+WLog 'restart: mematikan hanya proses yang listen di port 8002'
+$conns = Get-NetTCPConnection -LocalPort 8002 -State Listen
 foreach ($c in $conns) {
     $procId = [int]$c.OwningProcess
     $pn = (Get-Process -Id $procId).ProcessName
@@ -67,7 +67,7 @@ Start-Sleep -Seconds 2
 # verifikasi 15 detik
 Start-Sleep -Seconds 15
 try {
-    $r2 = Invoke-WebRequest -Uri 'http://127.0.0.1:8001/health' -TimeoutSec 5 -UseBasicParsing
+    $r2 = Invoke-WebRequest -Uri 'http://127.0.0.1:8002/health' -TimeoutSec 5 -UseBasicParsing
     if ($r2.StatusCode -eq 200) { WLog 'restart SUKSES — /health 200' } else { WLog ("restart: /health balas {0}" -f $r2.StatusCode) }
 } catch { WLog 'restart: masih GAGAL setelah start ulang — tunggu siklus berikutnya' }
 
