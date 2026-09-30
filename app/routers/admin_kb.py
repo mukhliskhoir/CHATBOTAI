@@ -1,7 +1,7 @@
 import asyncio
 import io
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from app.schemas.admin_kb import (
@@ -16,10 +16,26 @@ from app.services import kb_service, retrieval_service
 from app.services.ingestion_service import ingestion_service
 
 
+def require_admin_session(request: Request) -> str:
+    """Gerbang auth untuk seluruh /api/admin/*.
+
+    Memakai SESI ADMIN yang sama dengan halaman /admin (cookie login), bukan
+    HTTP Basic — supaya admin.js tidak kena popup kredensial browser.
+    Sesi tak valid -> 401, dan admin.js sudah punya handler 401 yang
+    mengembalikan user ke /admin/login.
+    """
+    if not request.session.get("admin_authenticated"):
+        raise HTTPException(
+            status_code=401,
+            detail="Anda harus login admin terlebih dahulu.",
+        )
+    return request.session.get("admin_username", "admin")
+
+
 router = APIRouter(
     prefix="/api/admin",
     tags=["Admin Knowledge Base"],
-    #dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_admin_session)],
 )
 
 
