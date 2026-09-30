@@ -34,5 +34,6 @@ echo -- http lama HARUS mati/redirect (uvicorn tak lagi 0.0.0.0):
 curl -s -m 8 -o NUL -w "  http://asik.rsmargono.go.id:7171/chatbot/ -> HTTP %%{http_code} (expect 000/gagal = jalur plaintext hilang)\n" http://asik.rsmargono.go.id:7171/chatbot/
 echo.
 echo Selesai. Hasil disimpan ke logs\verify-a-tls.txt
-powershell -NoProfile -Command "(Get-Date)+([Environment]::NewLine)+(curl.exe -sk -m 8 https://127.0.0.1:8001/health)+([Environment]::NewLine)+(curl.exe -sk -I -m 8 https://127.0.0.1:8001/chatbot/) | Set-Content -Encoding UTF8 'E:\filesharing\AI-RAG-RSMS\logs\verify-a-tls.txt'"
+curl.exe -sk -m 8 https://127.0.0.1:8001/health > "logs\verify-a-tls.txt" 2>&1
+curl.exe -sk -I -m 8 https://127.0.0.1:8001/chatbot/ >> "logs\verify-a-tls.txt" 2>&1
 pause
