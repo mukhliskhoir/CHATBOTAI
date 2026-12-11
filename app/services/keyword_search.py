@@ -8,10 +8,24 @@ from app.repositories.database import db_connection
 
 _STOPWORDS = set('apa bagaimana siapa kapan dimana berapa mengapa kenapa rsms rsud margono soekarjo prof dr info informasi tentang saya ingin tolong bisa apakah yang ada mengenai untuk dengan dari pada pasien layanan dan di ke itu saja bagi cara melakukan'.split())
 
+# Variasi kata sehari-hari/imbuhan dipetakan ke bentuk yang dipakai di KB.
+# Jaga mapping sempit: normalisasi hanya untuk sinonim yang telah diverifikasi.
+_TOKEN_SYNONYMS = {
+    'besuk': 'kunjung',
+    'membesuk': 'kunjung',
+    'jenguk': 'kunjung',
+    'menjenguk': 'kunjung',
+    'menengok': 'kunjung',
+    'tilik': 'kunjung',
+    'mengunjungi': 'kunjung',
+    'kunjungan': 'kunjung',
+}
+
 
 def _tokens(text: str) -> set[str]:
-    return {t for t in re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', text).casefold())
-            if t not in _STOPWORDS}
+    raw = {t for t in re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', text).casefold())
+           if t not in _STOPWORDS}
+    return {_TOKEN_SYNONYMS.get(t, t) for t in raw}
 
 
 def _fields(row):
@@ -61,7 +75,12 @@ def search_kb_keyword(query: str, top_k: int = 3, max_distance: float | None = N
         matches = tokens & (qt | tt | at)
         # Unsupported qualifiers must not disappear (e.g. BPJS tanpa rujukan).
         # FAQ answer-only overlap is evidence for retrieval, not safe auto-answer.
-        if matches != tokens or (qt and len(tokens & qt) / len(qt) <= 0.5):
+        # Keep legacy focus rule, but permit short supported synonym queries when
+        # they match every query token in the FAQ question itself.
+        exact_question_tokens = bool(tokens) and tokens <= qt
+        short_visiting_query = tokens <= {'jam', 'kunjung'} and 'kunjung' in tokens
+        focused_question = bool(qt) and len(tokens & qt) / len(qt) > 0.5
+        if matches != tokens or not (focused_question or (exact_question_tokens and short_visiting_query)):
             continue
         score = sum(5 if t in qt else 2 if t in tt else 1 for t in matches)
         if question and tokens == qt:

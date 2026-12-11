@@ -33,7 +33,7 @@ DYNAMIC_DATA_ANSWER = """Informasi tersebut memerlukan data layanan yang bersifa
 Silakan hubungi petugas atau layanan resmi rumah sakit untuk konfirmasi, karena chatbot belum terhubung langsung ke sistem data operasional real-time."""
 
 
-OUT_OF_SCOPE_ANSWER = """Maaf, saya dapat membantu memberikan informasi layanan rumah sakit berdasarkan Knowledge Base yang tersedia.
+OUT_OF_SCOPE_ANSWER = """Maaf, saya dapat membantu memberikan informasi layanan rumah sakit berdasarkan data kami.
 
 Silakan tanyakan informasi seperti jam layanan, pendaftaran, lokasi layanan, fasilitas, atau ketentuan kunjungan."""
 
@@ -74,6 +74,16 @@ def try_deterministic_kb_route(message: str) -> tuple[str, str | None] | None:
     """
     q = message.lower().strip()
 
+    # Tarif rawat inap (atau naik kelas/iur inap) langsung ke HARGA_TARIF dengan dokumen TARIF RAWAT INAP / naik kelas
+    if (re.search(r"\b(rawat\s*inap|inap|kamar|naik\s*kelas|kenaikan\s*kelas|iur)\b", q) or (re.search(r"\bnaik\b", q) and re.search(r"\bkelas\b", q))) and re.search(r"\b(tarif|biaya|harga|iur|dari|ke|jadi|pindah)\b", q):
+        if re.search(r"\b(naik\s*kelas|kenaikan\s*kelas|iur|dari|ke|jadi|pindah)\b", q):
+            return ("HARGA_TARIF", "naik kelas")
+        return ("HARGA_TARIF", "rawat inap")
+
+    # Tarif rawat jalan (strict tanpa rawat inap) langsung ke HARGA_TARIF dengan dokumen TARIF RAWAT JALAN
+    if re.search(r"\b(rawat\s*jalan)\b", q) and not re.search(r"\b(rawat\s*inap|inap)\b", q) and re.search(r"\b(tarif|biaya|harga)\b", q):
+        return ("HARGA_TARIF", "rawat jalan")
+
     # BPJS umum saja. Pertanyaan spesifik yang mengandung BPJS/JKN (misalnya
     # persyaratan, rujukan, atau layanan) harus masuk semantic retrieval agar
     # chunk FAQ Excel yang tepat dapat dipilih, bukan selalu dokumen BPJS lama.
@@ -87,9 +97,10 @@ def try_deterministic_kb_route(message: str) -> tuple[str, str | None] | None:
     if re.search(r"\b(rawat\s+jalan|poliklinik|poli)\b", q) and re.search(r"\b(jam|waktu|buka|tutup)\b", q):
         return ("JAM_PELAYANAN", "poliklinik")
 
-    # Jam besuk / kunjungan / tilik rawat inap, termasuk istilah sehari-hari.
+    # Jam besuk / kunjungan / tilik dan sinonim sehari-hari.
     if (
-        re.fullmatch(r"(?:jam\s+)?(?:besuk|jenguk|kunjungan(?:\s+pasien)?)\??", q)
+        (re.search(r"\b(jam|waktu|kapan)\b", q) and re.search(r"\b(besuk|membesuk|jenguk|menjenguk|menengok|tilik|kunjung(an)?)\b", q))
+        or re.fullmatch(r"(?:jam\s+)?(?:besuk|jenguk|kunjungan(?:\s+pasien)?)\??", q)
         or re.search(
             r"\b(jam\s*besuk|jam\s*kunjung(an)?|waktu\s*kunjung(an)?|besuk\s*pasien|kunjung(an)?\s*rawat\s*inap|kunjungan\s+rawat\s+inap|kunjungan\s+inap|jam\s*rawat\s*inap|jam\s*tilik)\b",
             q,

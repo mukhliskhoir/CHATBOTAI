@@ -153,7 +153,7 @@ def sync_website_source(source_id: int) -> dict:
         content_hash = hashlib.sha256(raw_text.encode()).hexdigest()
         if existing_id and existing_hash == content_hash:
             return {"source_id": source_id, "document_id": existing_id, "action": "SKIPPED", "status": "COMPLETED", "total_chunks": len(chunks), "message": "Jadwal tidak berubah."}
-        embeddings = embedding_service._create_sync([chunk.text for chunk in chunks])
+        embeddings = embedding_service._create_sync([chunk.text for chunk in chunks], max_sleep_s=28.0)
         if existing_id is None:
             with db_connection() as conn:
                 cur = conn.cursor()

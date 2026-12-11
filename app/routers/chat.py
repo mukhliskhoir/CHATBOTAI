@@ -41,6 +41,27 @@ def _client_ip(request: Request) -> str:
 async def chat(payload: ChatRequest, request: Request):
     client_ip = _client_ip(request)
 
+    # ---------- LAYER 0 API OVERRIDE: VAKSIN / POLIO / MENINGITIS ----------
+    import re
+    if re.search(r"\b(vaksin|polio|meningitis)\b", payload.message, re.I):
+        vaccine_answer = (
+            "Yth. Bapak/Ibu, terima kasih telah menghubungi RSUD Prof. Dr. Margono Soekarjo.\n\n"
+            "Mohon maaf, saat ini layanan vaksinasi untuk keperluan pribadi maupun persyaratan perjalanan ke luar negeri, termasuk ibadah Haji dan Umrah, belum tersedia di RSUD Prof. Dr. Margono Soekarjo.\n"
+            "Kami mohon maaf atas ketidaknyamanannya dan terima kasih atas perhatian dan pengertian Bapak/Ibu.\n\n"
+            "Salam sehat,\n"
+            "RSUD Prof. Dr. Margono Soekarjo"
+        )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "answer": vaccine_answer,
+                "sources": [],
+                "intent": "KNOWLEDGE_BASE",
+                "retrieval_status": "DETERMINISTIC",
+                "retrieved_chunks": 0,
+            },
+        )
+
     debug_path = _ensure_debug_log_path()
     try:
         with open(debug_path, 'a', encoding='utf-8') as f:
@@ -55,6 +76,31 @@ async def chat(payload: ChatRequest, request: Request):
         payload.message,
         max_length=settings.chat_max_message_length,
     )
+
+    if guardrail.nickname:
+        await asyncio.to_thread(
+            write_chat_audit,
+            client_ip=client_ip,
+            message=payload.message,
+            message_preview=guardrail.safe_preview,
+            intent="NICKNAME",
+            retrieval_status="ROUTED",
+            source_count=0,
+            is_sensitive_input=False,
+            response_status="SUCCESS",
+            error_code=None,
+        )
+
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "answer": f"Halo, {guardrail.nickname}. Senang berkenalan dengan Anda.",
+                "sources": [],
+                "intent": "NICKNAME",
+                "retrieval_status": "ROUTED",
+                "retrieved_chunks": 0,
+            },
+        )
 
     if not guardrail.is_allowed:
         await asyncio.to_thread(
@@ -82,7 +128,6 @@ async def chat(payload: ChatRequest, request: Request):
         )
 
     try:
-        # Total hard deadline: timeout_total_s. Jika lewat, langsung fallback.
         result = await asyncio.wait_for(
             answer_question_hybrid(payload.message, _rag_answer),
             timeout=settings.timeout_total_s,
@@ -149,3 +194,8 @@ async def chat(payload: ChatRequest, request: Request):
             "intent": None,
             "retrieval_status": "ERROR",
         }
+
+
+@router.get("/health")
+def chat_health():
+    return {"status": "ok", "endpoint": "/api/chat"}

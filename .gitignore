@@ -40,3 +40,36 @@ app/storage/uploads/*
 !app/storage/uploads/.gitkeep
 DARA.jpeg
 backups/
+
+# TLS private keys & ACME state (NEVER commit)
+ops/tls/acme-home/
+ops/tls/le-state/
+*.key
+*.pem
+
+# Patient PII / audit exports (NEVER commit)
+docs/pertanyaan-gagal-dara-*.md
+
+# Local backup snapshots, crash dumps, and one-off ops/test artifacts
+*.bak
+*.bak.*
+*.bak_*
+*.stackdump
+UNDO-*.bat
+Restart-*.bat
+RESTORE-*.bat
+Lanjutkan-sertifikat-LE-step2.bat
+Terbitkan-sertifikat-LE.bat
+TLS-1-prepare-txt.bat
+TLS-2-finish-cert.bat
+start-server.bat
+ops/UNDO-*.bat
+ops/Restart-*.bat
+ops/restart-elevated-once.ps1
+ops/run-restart-*.ps1
+ops/dump_tasks_*.cmd
+ops/migrate-dara-*.cmd
+ops/_check_syntax.ps1
+scripts/*_results*.json
+test-*.json
+IDEA.md

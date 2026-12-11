@@ -47,14 +47,25 @@ class ChatService:
         self.temperature = settings.chat_temperature
         self.max_tokens = settings.chat_max_tokens
 
-    def _generate_sync(self, messages: list, model: str, max_tokens: int | None = None) -> str:
+    def _generate_sync(self, messages: list, model: str, max_tokens: int | None = None,
+                       reasoning_effort: str | None = None) -> str:
+        kwargs = {}
+        if reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
         response = self.client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=self.temperature,
             max_tokens=max_tokens or self.max_tokens,
+            **kwargs,
         )
-        content = response.choices[0].message.content
+        choice = response.choices[0]
+        # Gateway kadang menghabiskan token pada reasoning lalu mengembalikan
+        # content parsial dengan finish=length. Jangan pernah kirim kalimat
+        # terpotong itu ke pasien; biarkan pemanggil memakai raw KB/fallback.
+        if getattr(choice, "finish_reason", None) == "length":
+            raise RuntimeError("Jawaban LLM terpotong (finish_reason=length)")
+        content = choice.message.content
         return content.strip() if content else "Maaf, gagal menghasilkan jawaban."
 
     def for_timeout(self, timeout_s: float) -> "ChatService":

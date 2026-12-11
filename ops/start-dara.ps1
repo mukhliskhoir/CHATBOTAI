@@ -1,10 +1,16 @@
 ﻿# start-dara.ps1 — idempotent uvicorn starter (dipakai task DARA-Chatbot-Boot & watchdog)
-# Aman dijalankan berulang: kalau port 8001 sudah hidup, tidak membuat proses baru.
+# Aman dijalankan berulang: kalau port 8002 sudah hidup, tidak membuat proses baru.
 $ErrorActionPreference = 'SilentlyContinue'
 $root = 'E:\filesharing\AI-RAG-RSMS'
+$env:PATH = 'E:\filesharing\AI-RAG-RSMS\.venv\Scripts;' + $env:PATH
+# stdout uvicorn di-redirect ke file oleh Start-Process -> Python memakai code page
+# Windows (cp1252). Pesan pasien berisi emoji lalu melempar UnicodeEncodeError di
+# print() dan request dijawab "gangguan sementara". Paksa UTF-8 sejak proses lahir.
+$env:PYTHONIOENCODING = 'utf-8'
+$env:PYTHONUTF8 = '1'
 $logDir = Join-Path $root 'logs'
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
-$py  = Join-Path $root '.venv\Scripts\python.exe'
+$py  = 'E:\filesharing\AI-RAG-RSMS\.venv\Scripts\python.exe'
 $wdlog = Join-Path $logDir 'watchdog.log'
 
 function WLog([string]$m) {
@@ -21,8 +27,9 @@ if ($conn) {
     exit 0
 }
 
-WLog 'start-dara: port 8002 kosong — menyalakan uvicorn (localhost-only)'
-$uvArgs = '-m','uvicorn','app.main:app','--host','127.0.0.1','--port','8002','--limit-concurrency','64','--backlog','128','--timeout-keep-alive','30','--no-server-header'
+WLog 'start-dara: port 8002 kosong — menyalakan uvicorn (0.0.0.0:8002)'
+$py = 'E:\filesharing\AI-RAG-RSMS\.venv\Scripts\python.exe'
+$uvArgs = '-m','uvicorn','app.main:app','--host','0.0.0.0','--port','8002','--reload','--limit-concurrency','64','--backlog','128','--timeout-keep-alive','30','--no-server-header'
 Start-Process -FilePath $py -ArgumentList $uvArgs -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDir 'uvicorn_8002.out') -RedirectStandardError (Join-Path $logDir 'uvicorn_8002.err')
 
 # tunggu sampai benar-benar listen (maks 60 detik) — catat hasilnya

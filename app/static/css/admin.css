@@ -138,4 +138,64 @@ dialog::backdrop { background: rgba(11, 18, 32, .55); }
     .cards { grid-template-columns: repeat(2, 1fr); }
     .grid-two { grid-template-columns: 1fr; }
     .toolbar { grid-template-columns: 1fr; }
+    .heat-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+
+/* ===== Riwayat Chat ===== */
+#view-chat .panel + .panel,
+#view-chat .panel + .grid-two,
+#view-chat .grid-two + .panel,
+#view-chat .grid-two + .grid-two { margin-top: 18px; }
+.chat-kpi { grid-template-columns: repeat(4, minmax(140px, 1fr)); }
+.chat-kpi .card .value { font-size: 26px; }
+.chat-toolbar { align-items: end; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.chat-toolbar .actions { display: flex; gap: 8px; justify-content: flex-end; }
+.inline-field { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+.inline-check input { width: auto; }
+.nowrap { white-space: nowrap; }
+
+/* Grafik tren harian (SVG) */
+.trend-chart { width: 100%; }
+.trend-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.tc-grid { stroke: #e6eaf0; stroke-width: 1; }
+.tc-base { stroke: #d3dae4; stroke-width: 1; }
+.tc-axis { font-size: 10px; fill: #8a94a6; }
+.tc-line { fill: none; stroke: #2f6fe0; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.tc-line-failed { fill: none; stroke: #d9534f; stroke-width: 1.6; stroke-dasharray: 4 3; }
+.tc-dot { fill: #2f6fe0; stroke: #fff; stroke-width: 1; }
+.tc-peak { fill: #fff; stroke: #d9534f; stroke-width: 2.5; }
+.trend-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 8px; font-size: 12px; }
+.trend-legend .lg { display: inline-flex; align-items: center; gap: 6px; }
+.trend-legend .sw { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+.sw-total { background: #2f6fe0; }
+.sw-failed { background: repeating-linear-gradient(90deg, #d9534f 0 4px, transparent 4px 7px); }
+
+/* Peta panas jam sibuk */
+.heat-wrap { display: grid; gap: 8px; }
+.heat-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
+.heat-cell {
+    position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 1px; padding: 6px 2px; border-radius: 6px; background: #eef1f6; color: #55606f;
+    font-size: 10px; line-height: 1.15; text-align: center;
+}
+.heat-hour { font-size: 9px; opacity: .75; letter-spacing: .02em; }
+.heat-count { font-size: 12px; font-weight: 700; }
+.heat-l0 { background: #f4f6f9; color: #9aa3b2; }
+.heat-l1 { background: #e3edfd; color: #2b4f8e; }
+.heat-l2 { background: #c6dbfb; color: #22467e; }
+.heat-l3 { background: #9cc1f7; color: #163761; }
+.heat-l4 { background: #6b9bef; color: #fff; }
+.heat-l5 { background: #2f6fe0; color: #fff; }
+.heat-peak { box-shadow: 0 0 0 2px #d9534f inset; }
+.heat-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.heat-scale { display: inline-flex; gap: 3px; }
+.heat-scale .heat-cell { width: 18px; height: 12px; padding: 0; border-radius: 3px; }
+.heat-note { margin: 0; }
+
+.chat-charts { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); }
+.rank-list { margin: 0; padding-left: 20px; display: grid; gap: 7px; font-size: 14px; }
+.rank-list li { display: flex; justify-content: space-between; gap: 10px; }
+.rank-list li strong { color: #2456b3; }
+
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }

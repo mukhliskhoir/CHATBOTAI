@@ -147,7 +147,7 @@ class IngestionService:
 
         # Embedding (sync panggilan ke gateway; batas waktu di embedding_service)
         try:
-            embeddings = embedding_service._create_sync([c.text for c in chunks])
+            embeddings = embedding_service._create_sync([c.text for c in chunks], max_sleep_s=28.0)
         except Exception as exc:
             logger.error(f"EMBEDDING ERROR doc {document_id}: {exc}", exc_info=True)
             with db_connection() as conn:

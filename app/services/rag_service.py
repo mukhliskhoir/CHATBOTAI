@@ -310,6 +310,22 @@ async def answer_question(message: str) -> dict[str, Any]:
 
     # 0. Deterministic routing — DB only + LLM naturalisasi (tanpa embedding/vector search)
     t0 = time.monotonic()
+    # Prioritaskan dispatcher sebelum route deterministic bawaan agar pertanyaan tarif
+    # langsung masuk ke penanganan khusus tarif yang bersih (tanpa raw chunk LLM fallback).
+    from app.services.dispatcher_service import dispatcher_service
+    # Ambil chunks tarif/kategori untuk dispatcher
+    try:
+        from app.services.rag_service import _fetch_chunks_by_category
+        candidates = _fetch_chunks_by_category("HARGA_TARIF", None)
+        if candidates:
+            dispatched = dispatcher_service.dispatch(question, candidates)
+            if dispatched:
+                elapsed = time.monotonic() - t0
+                logger.info(f"EARLY TARIFF DISPATCH in {elapsed:.3f}s")
+                return dispatched
+    except Exception as e:
+        logger.warning(f"Early tariff dispatch skipped: {e}")
+
     route = try_deterministic_kb_route(question)
     if route:
         category_code, title_keyword = route

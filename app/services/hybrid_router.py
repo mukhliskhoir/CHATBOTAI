@@ -101,16 +101,24 @@ def _strip_noise(q: str) -> str:
 
 
 def _score_chunk(chunk: dict[str, Any], terms: list[str]) -> int:
+    # Pencocokan HARUS per-token (kata utuh), bukan substring: dulu "mata"
+    # ikut mencocokkan "PERMATA" pada Klinik Konservasi Gigi (6 Okt 2026)
+    # dan pasien mendapat jadwal dokter gigi sebagai "jadwal dokter mata".
     text = (chunk.get("chunk_text") or "").casefold()
     title = (chunk.get("document_title") or "").casefold()
     first_line = text.splitlines()[0] if text else ""
-    # Route spesifik sering memakai kata yang hanya terdapat pada judul, misalnya
-    # "alamat" → dokumen Lokasi dan "besuk" → Informasi Jam Besuk.
-    return sum(
-        4 if t in title else 3 if t in first_line else 1
-        for t in terms
-        if t in text or t in title
-    )
+    toks_text = set(re.findall(r"[a-z0-9]+", text))
+    toks_title = set(re.findall(r"[a-z0-9]+", title))
+    toks_first = set(re.findall(r"[a-z0-9]+", first_line))
+    total = 0
+    for t in terms:
+        if t in toks_title:
+            total += 4
+        elif t in toks_first:
+            total += 3
+        elif t in toks_text:
+            total += 1
+    return total
 
 
 def _pick_best_chunk(chunks: list[dict[str, Any]], question: str) -> dict[str, Any] | None:
@@ -157,11 +165,12 @@ _LLM_REWRITE_PROMPT = (
 
 
 _LLM_FALLBACK_SYSTEM = (
-    "Anda adalah asisten informasi RSUD Prof. Dr. Margono Soekarjo.\n"
+    "Anda adalah DARA, asisten informasi RSUD Prof. Dr. Margono Soekarjo (RSMS).\n"
     "Jawab HANYA informasi umum rumah sakit yang pasti benar.\n"
     "JANGAN memberikan diagnosis, resep, dosis obat, atau keputusan medis.\n"
     "Jika tidak yakin, katakan: 'Silakan hubungi bagian informasi RS.'\n"
-    "Jawab singkat, maksimal 3 kalimat."
+    "Jawab singkat, maksimal 3 kalimat.\n"
+    "Jangan mengaku sebagai asisten lain. Jika ditanya identitas, katakan Anda adalah DARA."
 )
 
 
@@ -189,6 +198,10 @@ async def _rewrite_query_with_llm(question: str) -> str:
         logger.info("LLM rewrite skipped (rewrite circuit open)")
         return question
 
+    # Skip rewrite untuk query sangat pendek; layer lokal/fallback sudah cukup menanganinya.
+    if len(question.split()) < 3:
+        return question
+
     # Transport untuk jalur ini memakai timeout rewrite, bukan timeout_llm_s=20s,
     # supaya thread to_thread tidak menggantung lama setelah task dibatalkan.
     try:
@@ -202,6 +215,7 @@ async def _rewrite_query_with_llm(question: str) -> str:
                 ],
                 settings.rewrite_model or client.primary_model,
                 settings.rewrite_max_tokens,
+                settings.rewrite_reasoning_effort or None,
             ),
             timeout=settings.timeout_rewrite_s,
         )
@@ -286,6 +300,22 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
     # Normalisasi ringan untuk kurangi noise bahasa alami pasien.
     question = _strip_noise(question)
 
+    # ---------- TOP OVERRIDE: VAKSIN / POLIO / MENINGITIS ----------
+    if re.search(r"\b(vaksin|polio|meningitis)\b", question, re.I):
+        vaccine_answer = (
+            "Yth. Bapak/Ibu, terima kasih telah menghubungi RSUD Prof. Dr. Margono Soekarjo.\n\n"
+            "Mohon maaf, saat ini layanan vaksinasi untuk keperluan pribadi maupun persyaratan perjalanan ke luar negeri, termasuk ibadah Haji dan Umrah, belum tersedia di RSUD Prof. Dr. Margono Soekarjo.\n"
+            "Kami mohon maaf atas ketidaknyamanannya dan terima kasih atas perhatian dan pengertian Bapak/Ibu.\n\n"
+            "Salam sehat,\n"
+            "RSUD Prof. Dr. Margono Soekarjo"
+        )
+        return {
+            "answer": vaccine_answer,
+            "sources": [],
+            "intent": "KNOWLEDGE_BASE",
+            "retrieval_status": "DETERMINISTIC",
+        }
+
     # ---------- Layer 0: safety (diproses duluan pada teks mentah/stripped) ----------
     if _contains_emergency_keyword(question):
         routed = answer_for_intent("EMERGENCY")
@@ -323,14 +353,37 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
             "retrieval_status": "ROUTED",
         }
 
+    # Cek pertanyaan terkait vaksin / imunisasi / polio / meningitis / haji / umrah
+    if re.search(r"\b(vaksin|vaksinasi|imunisasi|polio|meningitis|haji|umrah)\b", question, re.I):
+        vaccine_answer = (
+            "Yth. Bapak/Ibu, terima kasih telah menghubungi RSUD Prof. Dr. Margono Soekarjo.\n\n"
+            "Mohon maaf, saat ini layanan vaksinasi untuk keperluan pribadi maupun persyaratan perjalanan ke luar negeri, termasuk ibadah Haji dan Umrah, belum tersedia di RSUD Prof. Dr. Margono Soekarjo.\n"
+            "Kami mohon maaf atas ketidaknyamanannya dan terima kasih atas perhatian dan pengertian Bapak/Ibu.\n\n"
+            "Salam sehat,\n"
+            "RSUD Prof. Dr. Margono Soekarjo"
+        )
+        return {
+            "answer": vaccine_answer,
+            "sources": [],
+            "intent": "KNOWLEDGE_BASE",
+            "retrieval_status": "DETERMINISTIC",
+        }
+
     # Schedule lookup is entity-specific: never fall through to unrelated FAQ/RAG.
     # Pengecualian: pertanyaan navigasi ("di mana saya BISA MELIHAT jadwal ...")
     # bukan pencarian entitas — biarkan lanjut ke keyword search (FAQ topik jadwal).
     schedule_navigation = bool(re.fullmatch(r"(?:jadwal\s+)?dokter\??", question.strip(), re.I))
     schedule_entity = (
-        re.search(r"\b(jadwal|praktik|praktek)\b", question, re.I)
+        re.search(r"\b(jadwal|jawdal|jadal|jadwl|praktik|praktek|hari|kapan)\b", question, re.I)
         and re.search(r"\b(dokter|dr|drg|spesialis|klinik|poli)\b", question, re.I)
-    ) or bool(re.fullmatch(r"(?:dokter|poli|klinik)\s+anak\??", question.strip(), re.I))
+    ) or bool(re.fullmatch(
+        r"(?:(?:mau|ingin|tanya|cari|info|informasi)\s+)?"
+        r"(?:dokter|poli|klinik|spesialis)(?:\s+(?:spesialis|dokter|konsultasi))?\s+"
+        r"[a-z][a-z0-9' -]{1,60}\??",
+        question.strip(), re.I)) or bool(re.fullmatch(
+        r"(?:tht|telinga|hidung|tenggorokan|anak|mata|paru|jiwa|gigi|jantung|saraf|"
+        r"bedah|gizi|kandungan|kebidanan|orthopedi|urologi)\??",
+        question.strip(), re.I))
     if (
         schedule_entity
         and not schedule_navigation
@@ -338,40 +391,159 @@ async def answer_question_hybrid(question: str, rag_fallback) -> dict[str, Any]:
     ):
         from app.services.rag_service import _fetch_chunks_by_category
         chunks = await asyncio.to_thread(_fetch_chunks_by_category, "INFO_RS", "jadwal dokter")
-        terms = _extract_clinic_terms(question)
-        matches = []
-        for chunk in chunks:
-            lines = [line for line in chunk['chunk_text'].splitlines() if line.strip()]
-            if not lines or not terms:
-                continue
-            header = lines[0]
-            clinic = header.split(' - ', 1)[0]
-            clinic_words = set(re.findall(r"[a-z0-9]+", clinic.casefold())) - {'klinik', 'dan'}
-            query_words = set(terms)
-            # Full specialty identity avoids Anak matching Bedah Anak.
-            if clinic_words and clinic_words.issubset(query_words) and all(t in header.casefold() for t in terms):
-                matches.append((chunk, header, rt._format_jadwal_from_chunk(chunk['chunk_text'])))
-                continue
-            doctor_lines = [line for line in lines[1:] if line.lstrip().startswith('-') and all(t in re.findall(r"[a-z0-9]+", line.split(':', 1)[0].casefold()) for t in terms)]
-            if doctor_lines:
-                focused = header + '\n' + '\n'.join(doctor_lines)
-                matches.append((chunk, header, rt._format_jadwal_from_chunk(focused)))
+        chunks += await asyncio.to_thread(_fetch_chunks_by_category, "JADWAL_DOKTER", None)
+        _ALIAS_GROUPS = [{"onkologi", "onkology"},
+                         {"gastroenterologi", "gastroentero"},
+                         {"ortopedi", "orthopedi"}, {"ortodonti", "orthodonti"},
+                         {"kandungan", "kebidanan", "obgyn"},
+                         {"telinga", "hidung", "tenggorokan", "tht"},
+                         {"dvm", "kulit"}]
+        _ALIASES: dict[str, set] = {}
+        for _g in _ALIAS_GROUPS:
+            for _w in _g:
+                _ALIASES[_w] = _g
+        _CANON = {"onkologi": "onkology", "gastroenterologi": "gastroentero",
+                  "ortopedi": "orthopedi", "kandungan": "kebidanan", "obgyn": "kebidanan",
+                  "telinga": "tht", "hidung": "tht", "tenggorokan": "tht",
+                  "dvm": "kulit"}
+        _GENERIC = {"apa", "kapan", "praktik", "buka", "jam", "pukul", "mau", "tolong",
+                    "ada", "ini", "itu", "saja", "sedang", "akan", "poli", "hari",
+                    "dokter", "jadwal", "jawdal", "jadal", "jadwl", "spesialis",
+                    "dari", "di", "ke", "saya", "sistem"}
+        terms = [_CANON.get(t, t)
+                 for t in _extract_clinic_terms(question) if t not in _GENERIC]
+        query_words = set(terms)
+        for t in terms:
+            query_words |= _ALIASES.get(t, {t})
+        _HUB = {"klinik", "dan", "rsud", "prof", "dr", "margono", "soekarjo", "unit",
+                "paviliun", "abiyasa", "reguler", "kl", "eksekutif", "sore",
+                "non", "bpjs", "rawat", "hari", "medic", "medik", "kritis",
+                "apa", "kapan", "praktik", "buka", "jam", "pukul", "mau", "tolong",
+                "ada", "ini", "itu", "saja", "sedang", "akan"}
+
+        def _units():
+            """Tiap blok 'Klinik ...' (bukan per-chunk): doc22 memotong chunk
+            di tengah blok, jadi gabung dulu per dokumen lalu split ulang."""
+            by_doc: dict[str, list[str]] = {}
+            for idx, ch in enumerate(chunks):
+                by_doc.setdefault(ch.get("document_title", str(idx)), []).append(ch.get("chunk_text") or "")
+            seen = set()
+            for doc_title, texts in by_doc.items():
+                meta = {"document_title": doc_title,
+                        "source_name": next((c.get("source_name") for c in chunks
+                                             if c.get("document_title") == doc_title), None)}
+                joined = "\n".join(texts)
+                for part in re.split(r"(?=^Klinik\b)", joined, flags=re.M):
+                    part = part.strip()
+                    if not part.lower().startswith("klinik"):
+                        continue
+                    header = part.splitlines()[0].strip()
+                    if header in seen:
+                        continue
+                    seen.add(header)
+                    yield part, header, meta
+
+        units = list(_units())
+        matches: list[tuple[str, dict]] = []
+
+        def _cw(header: str) -> set:
+            clinic = header.split(" - ", 1)[0]
+            return {_CANON.get(w, w)
+                    for w in (set(re.findall(r"[a-z0-9]+", clinic.casefold())) - _HUB)}
+
+        def _in_header(t: str, text: str) -> bool:
+            return any(a in text for a in (_ALIASES.get(t, {t}) | {t}))
+
+        # Nama hari (selasa, besok...) bukan nama klinik/dokter: buang dari
+        # terms agar tidak memblokir (dipakai longgar di pencocokan dokter).
+        _DAYWORDS = {"senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu",
+                     "besok", "lusa"}
+        if terms and any(t in _DAYWORDS for t in terms):
+            terms = [t for t in terms if t not in _DAYWORDS]
+            query_words = set()
+            for t in terms:
+                query_words |= (_ALIASES.get(t, {t}) | {t})
+
+        # Istilah asing yang bukan nama klinik & bukan nama dokter (mis.
+        # "plastik") TIDAK dibuang: kalau tidak ketemu klinik, ia memicu
+        # jaring link resmi (bukan blok nyasar "Bedah" untuk "Bedah Plastik").
+        known_words = set()
+        for _, header, _m in units:
+            known_words |= _cw(header)
+
+        def _known(t):
+            return any(a in known_words for a in (_ALIASES.get(t, {t}) | {t}))
+
+        _doctor_tokens = set()
+        for _part, _header, _m in units:
+            for ln in _part.splitlines()[1:]:
+                if ln.strip().startswith("-"):
+                    _doctor_tokens |= set(re.findall(r"[a-z0-9]+", ln.split(":", 1)[0].lower()))
+
+        def _is_doctor_name(t):
+            return t.lower() in _doctor_tokens
+
+        for part, header, meta in units:
+            if len(matches) >= 8:
+                break
+            hc = header.casefold()
+            # Identitas penuh: "anak" -> Klinik Anak (bukan Bedah Anak);
+            # guard "semua istilah di header" mencegah "bedah saraf" ikut
+            # menarik blok "Klinik Saraf" (neurologi) dan sebaliknya.
+            cw = _cw(header)
+            if cw and cw <= query_words and all(_in_header(t, hc) for t in terms):
+                matches.append((rt._format_jadwal_from_chunk(part), meta))
+
         if not matches:
-            # Lanjut ke Layer 1 (deterministic routing) daripada return NO_CONTEXT
-            # di tengah pipeline.
-            pass
+            # Nama dokter spesifik: "- dr. TIARA NURLITA,Sp.A: Sabtu"
+            for part, header, meta in units:
+                if len(matches) >= 8:
+                    break
+                dl = [ln.strip() for ln in part.splitlines()[1:]
+                      if ln.strip().startswith("-")
+                      and all(any(a in re.findall(r"[a-z0-9]+", ln.split(":", 1)[0].casefold())
+                                  for a in (_ALIASES.get(t, {t}) | {t})) for t in terms)]
+                if dl:
+                    matches.append((rt._format_jadwal_from_chunk(header + "\n" + "\n".join(dl)), meta))
+
+        if not matches:
+            # Subset nama klinik dua-kata ("urologi" -> Bedah Urologi).
+            for part, header, meta in units:
+                if len(matches) >= 8 or not terms:
+                    break
+                cw = _cw(header)
+                if cw and query_words < cw and not query_words & {"bedah"}:
+                    matches.append((rt._format_jadwal_from_chunk(part), meta))
+
+        if not matches:
+            # Tidak ada klinik & tidak ada dokter yang cocok. Bila masih ada
+            # istilah tak dikenal (mis. "plastik" di "bedah plastik", atau
+            # "prostodonsia") -> jaring link resmi, BUKAN blok nyasar Layer 1.
+            unknown = [t for t in terms if not _known(t) and not _is_doctor_name(t)]
+            if terms and unknown:
+                return {
+                    "answer": ("Untuk mengetahui Informasi Jadwal Dokter dapat mengakses link website "
+                               "https://rsmargono.go.id/daftardokterspesialis"),
+                    "sources": [{"document_title": "Informasi Jadwal Dokter",
+                                 "source_name": "Portal Admin"}],
+                    "intent": "KNOWLEDGE_BASE", "retrieval_status": "DETERMINISTIC",
+                }
+            if not matches:
+                # Lanjut ke Layer 1 (deterministic routing) daripada return NO_CONTEXT
+                # di tengah pipeline.
+                pass
         else:
             # Satu unit -> jawaban jadwal biasa; beberapa unit -> satu pengantar,
             # blok terformat per unit, satu penutup konfirmasi (tanpa duplikasi).
-            if len(matches) == 1:
-                answer = f"Berikut jadwal kliniknya:\n\n{matches[0][2]}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
-            else:
-                body = "\n\n".join(formatted for _, _, formatted in matches)
-                answer = f"Berikut jadwal kliniknya:\n\n{body}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
-            sources = [
-                {"document_title": c.get('document_title'), "source_name": c.get('source_name')}
-                for c, _, _ in matches
-            ]
+            body = "\n\n".join(text for text, _ in matches)
+            answer = f"Berikut jadwal kliniknya:\n\n{body}\n\n{rt.SCHEDULE_CONFIRM_TAIL}"
+            src_seen, sources = set(), []
+            for _, meta in matches:
+                key = (meta.get("document_title"), meta.get("source_name"))
+                if key not in src_seen:
+                    src_seen.add(key)
+                    sources.append({"document_title": meta.get("document_title"),
+                                    "source_name": meta.get("source_name")})
             return {"answer": answer, "sources": sources, "intent": "KNOWLEDGE_BASE", "retrieval_status": "DETERMINISTIC"}
 
     # ---------- Layer 1: deterministic routing (existing) ----------

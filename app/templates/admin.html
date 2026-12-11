@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Admin Knowledge Base - AI RAG RSMS</title>
-    <link rel="stylesheet" href="/static/css/admin.css">
+    <link rel="stylesheet" href="/static/css/admin.css?v=20261203-2">
 </head>
 <body>
     <div class="app-shell">
@@ -26,6 +26,7 @@
                 <button class="nav-item" data-view="categories">Kategori</button>
                 <button class="nav-item" data-view="sources">Sumber</button>
                 <button class="nav-item" data-view="ingestions">Status Ingestion</button>
+                <button class="nav-item" data-view="chat">Riwayat Chat</button>
             </nav>
 
             <form method="post" action="/admin/logout" class="logout-form">
@@ -263,9 +264,149 @@
                     </div>
                 </div>
             </section>
+            <section id="view-chat" class="view">
+                <div class="panel">
+                    <div class="toolbar chat-toolbar">
+                        <label class="inline-field">
+                            Periode
+                            <select id="chat-period">
+                                <option value="1">Hari ini</option>
+                                <option value="7" selected>7 hari</option>
+                                <option value="30">30 hari</option>
+                                <option value="90">90 hari</option>
+                            </select>
+                        </label>
+                        <label class="inline-field">
+                            PII
+                            <select id="chat-mask">
+                                <option value="true" selected>Sembunyikan nama</option>
+                                <option value="false">Tampilkan apa adanya</option>
+                            </select>
+                        </label>
+                        <div class="actions">
+                            <button id="chat-refresh" class="btn btn-secondary">Muat Ulang</button>
+                            <button id="chat-export" class="btn btn-primary">Export CSV</button>
+                        </div>
+                    </div>
+                    <p class="muted small" id="chat-meta"></p>
+                    <div id="chat-kpi" class="cards chat-kpi"></div>
+                </div>
+
+                <div class="grid-two chat-analytics chat-charts">
+                    <div class="panel">
+                        <div class="panel-head">
+                            <h2>Tren Pertanyaan Harian</h2>
+                            <span class="muted small" id="chat-daily-stats"></span>
+                        </div>
+                        <div id="chat-daily-chart" class="trend-chart"></div>
+                        <div id="chat-daily-legend" class="trend-legend"></div>
+                    </div>
+                    <div class="panel">
+                        <div class="panel-head">
+                            <h2>Jam Sibuk (WIB)</h2>
+                            <span class="muted small" id="chat-hourly-note"></span>
+                        </div>
+                        <div id="chat-hourly-chart" class="heat-wrap"></div>
+                        <p class="muted small" id="chat-busiest"></p>
+                    </div>
+                </div>
+
+                <div class="grid-two chat-analytics">
+                    <div class="panel">
+                        <h2>Analisa Topik</h2>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                <tr>
+                                    <th>Topik</th>
+                                    <th>Jumlah</th>
+                                    <th>%</th>
+                                    <th>Gagal</th>
+                                    <th>% Gagal</th>
+                                </tr>
+                                </thead>
+                                <tbody id="chat-topics-table"></tbody>
+                            </table>
+                        </div>
+                        <p class="muted small" id="chat-weekend"></p>
+                    </div>
+                    <div class="panel">
+                        <h2>Pertanyaan Berulang</h2>
+                        <ol id="chat-top-questions" class="rank-list"></ol>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h2>Pertanyaan Gagal Dijawab</h2>
+                    <p class="muted small">
+                        Dikelompokkan per teks (fase ini hanya daftar; aksi tindak lanjut menyusul).
+                    </p>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                            <tr>
+                                <th>Pertanyaan</th>
+                                <th>Topik</th>
+                                <th>Jumlah</th>
+                                <th>Terakhir</th>
+                                <th>Status</th>
+                            </tr>
+                            </thead>
+                            <tbody id="chat-unanswered-table"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h2>Riwayat Pertanyaan</h2>
+                    <div class="toolbar chat-toolbar">
+                        <input id="chat-keyword" type="search" placeholder="Cari kata kunci pertanyaan...">
+                        <select id="chat-intent-filter">
+                            <option value="">Semua intent</option>
+                        </select>
+                        <select id="chat-status-filter">
+                            <option value="">Semua status</option>
+                            <option value="sukses">Sukses</option>
+                            <option value="gagal">Gagal / tanpa jawaban</option>
+                            <option value="darurat">Darurat (EMERGENCY)</option>
+                        </select>
+                        <label class="inline-check">
+                            <input id="chat-unique-only" type="checkbox">
+                            Unik saja
+                        </label>
+                        <button id="chat-filter-button" class="btn btn-primary">Cari</button>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                            <tr>
+                                <th>Waktu (WIB)</th>
+                                <th>Pertanyaan</th>
+                                <th>Topik</th>
+                                <th>Intent</th>
+                                <th>Jalur</th>
+                                <th>Status</th>
+                                <th>Chunk</th>
+                                <th>Klien</th>
+                            </tr>
+                            </thead>
+                            <tbody id="chat-history-table"></tbody>
+                        </table>
+                    </div>
+                    <div class="pager">
+                        <span class="muted small" id="chat-history-info"></span>
+                        <button id="chat-prev" class="btn btn-secondary btn-small">Sebelumnya</button>
+                        <button id="chat-next" class="btn btn-secondary btn-small">Berikutnya</button>
+                    </div>
+                    <p class="muted small">
+                        Catatan: yang tersimpan baru pertanyaan pengunjung, bukan jawaban bot.
+                        Riwayat percakapan penuh menyusul pada fase 2.
+                    </p>
+                </div>
+            </section>
         </main>
     </div>
 
-    <script src="/static/js/admin.js?v=20260910-2"></script>
+    <script src="/static/js/admin.js?v=20261203-2"></script>
 </body>
 </html>

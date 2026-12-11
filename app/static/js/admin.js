@@ -2,6 +2,7 @@ const state = {
     categories: [],
     sources: [],
     currentView: "dashboard",
+    chat: {days: 7, mask: true, cursor: null, pageStack: [], history: [], total: 0},
 };
 
 const viewMeta = {
@@ -13,6 +14,7 @@ const viewMeta = {
     categories: ["Kategori", "Kelola kategori Knowledge Base."],
     sources: ["Sumber", "Kelola sumber Knowledge Base."],
     ingestions: ["Status Ingestion", "Pantau status proses dokumen."],
+    chat: ["Riwayat Chat", "Analitik dan riwayat pertanyaan pengunjung chatbot AI DARA."],
 };
 
 async function api(url, options = {}) {
@@ -299,6 +301,286 @@ async function loadIngestions() {
     `).join("") || `<tr><td colspan="7" class="muted">Belum ada log ingestion.</td></tr>`;
 }
 
+// =========================
+// Riwayat Chat (chat_audit_logs)
+// =========================
+const CHAT_KPI_LABELS = [
+    ["messages", "Pesan (periode)"],
+    ["messages_today", "Pesan Hari Ini"],
+    ["sessions", "Sesi (estimasi)"],
+    ["messages_per_session", "Pesan / Sesi"],
+    ["failed", "Gagal Dijawab"],
+    ["unanswered", "Tanpa Konteks KB"],
+    ["emergency", "Darurat (EMERGENCY)"],
+    ["unique_clients", "Klien Unik"],
+];
+
+function chatQuery(extra = {}) {
+    const params = new URLSearchParams();
+    params.set("days", state.chat.days);
+    params.set("mask", state.chat.mask);
+    Object.entries(extra).forEach(([key, value]) => {
+        if (value !== "" && value !== null && value !== undefined && value !== false) {
+            params.set(key, value === true ? "true" : value);
+        }
+    });
+    return params;
+}
+
+function chatFilters() {
+    return {
+        keyword: document.getElementById("chat-keyword").value.trim(),
+        intent: document.getElementById("chat-intent-filter").value,
+        status: document.getElementById("chat-status-filter").value,
+        unique_only: document.getElementById("chat-unique-only").checked,
+    };
+}
+
+/* ---------- Grafik tren harian (SVG, tanpa library) ---------- */
+function trendChart(containerId, legendId, daily) {
+    const host = document.getElementById(containerId);
+    if (!host) return;
+    const legend = document.getElementById(legendId);
+    const points = Array.isArray(daily) ? daily : [];
+    if (!points.length) {
+        host.innerHTML = `<p class="muted small">Belum ada data pada periode ini.</p>`;
+        if (legend) legend.innerHTML = "";
+        return;
+    }
+
+    const W = 760, H = 240;
+    const pad = { top: 14, right: 14, bottom: 26, left: 38 };
+    const innerW = W - pad.left - pad.right;
+    const innerH = H - pad.top - pad.bottom;
+    const maxCount = Math.max(1, ...points.map(p => Number(p.count) || 0));
+    const maxFailed = Math.max(0, ...points.map(p => Number(p.failed) || 0));
+    const scaleMax = Math.max(maxCount, 1);
+    const stepX = points.length > 1 ? innerW / (points.length - 1) : 0;
+    const x = (i) => pad.left + (points.length > 1 ? i * stepX : innerW / 2);
+    const y = (v) => pad.top + innerH - (Number(v) / scaleMax) * innerH;
+
+    const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.count).toFixed(1)}`).join(" ");
+    const areaPath = `${linePath} L${x(points.length - 1).toFixed(1)},${pad.top + innerH} L${x(0).toFixed(1)},${pad.top + innerH} Z`;
+    const failedPath = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.failed).toFixed(1)}`).join(" ");
+
+    const gridCount = 4;
+    const gridLines = Array.from({ length: gridCount + 1 }, (_, i) => {
+        const value = Math.round((scaleMax / gridCount) * i);
+        const gy = y(value).toFixed(1);
+        return `<line x1="${pad.left}" y1="${gy}" x2="${W - pad.right}" y2="${gy}" class="tc-grid"/>
+                <text x="${pad.left - 6}" y="${Number(gy) + 3}" class="tc-axis" text-anchor="end">${value}</text>`;
+    }).join("");
+
+    const labelEvery = Math.max(1, Math.ceil(points.length / 7));
+    const xLabels = points.map((p, i) => {
+        if (i % labelEvery !== 0 && i !== points.length - 1) return "";
+        const [, mm, dd] = String(p.date).split("-");
+        const anchor = i === 0 ? "start" : (i === points.length - 1 ? "end" : "middle");
+        return `<text x="${x(i).toFixed(1)}" y="${H - 7}" class="tc-axis" text-anchor="${anchor}">${dd}/${mm}</text>`;
+    }).join("");
+
+    const dots = points.map((p, i) => `
+        <circle cx="${x(i).toFixed(1)}" cy="${y(p.count).toFixed(1)}" r="2.6" class="tc-dot">
+            <title>${escapeHtml(p.date)} — ${p.count} pesan, ${p.failed || 0} gagal</title>
+        </circle>`).join("");
+
+    // sorot hari dengan puncak
+    const peakIndex = points.reduce((best, p, i) => (Number(p.count) > Number(points[best].count) ? i : best), 0);
+    const peakMarker = `<circle cx="${x(peakIndex).toFixed(1)}" cy="${y(points[peakIndex].count).toFixed(1)}" r="5" class="tc-peak">
+        <title>Puncak: ${escapeHtml(points[peakIndex].date)} — ${points[peakIndex].count} pesan</title></circle>`;
+
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="trend-svg" role="img"
+            aria-label="Tren pertanyaan harian, puncak ${points[peakIndex].count} pesan pada ${escapeHtml(points[peakIndex].date)}">
+        <defs>
+            <linearGradient id="tcArea" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#4f8ef7" stop-opacity="0.38"/>
+                <stop offset="100%" stop-color="#4f8ef7" stop-opacity="0.02"/>
+            </linearGradient>
+        </defs>
+        ${gridLines}
+        <path d="${areaPath}" fill="url(#tcArea)"/>
+        <path d="${linePath}" class="tc-line"/>
+        ${maxFailed > 0 ? `<path d="${failedPath}" class="tc-line-failed"/>` : ""}
+        ${dots}${peakMarker}
+        ${xLabels}
+        <line x1="${pad.left}" y1="${pad.top + innerH}" x2="${W - pad.right}" y2="${pad.top + innerH}" class="tc-base"/>
+    </svg>`;
+
+    if (legend) {
+        legend.innerHTML = `
+            <span class="lg"><i class="sw sw-total"></i>Total pesan</span>
+            <span class="lg"><i class="sw sw-failed"></i>Gagal dijawab</span>
+            <span class="lg muted">Puncak ${escapeHtml(points[peakIndex].date)}: <strong>${points[peakIndex].count}</strong> pesan</span>`;
+    }
+}
+
+/* ---------- Peta panas jam sibuk (WIB) ---------- */
+function hourlyHeatmap(containerId, hourly, hourlyFailed) {
+    const host = document.getElementById(containerId);
+    if (!host) return;
+    const hours = Array.isArray(hourly) ? hourly : [];
+    if (hours.length !== 24) {
+        host.innerHTML = `<p class="muted small">Belum ada data.</p>`;
+        return;
+    }
+    const failed = Array.isArray(hourlyFailed) ? hourlyFailed : new Array(24).fill(0);
+    const max = Math.max(1, ...hours);
+    const total = hours.reduce((sum, v) => sum + (Number(v) || 0), 0) || 1;
+    const workHours = hours.slice(7, 20).reduce((sum, v) => sum + (Number(v) || 0), 0);
+    const workShare = Math.round((workHours / total) * 100);
+
+    const cells = hours.map((count, hour) => {
+        const value = Number(count) || 0;
+        const ratio = value / max;
+        // 5 tingkat intensitas -> mudah dibaca sekilas
+        const level = value === 0 ? 0 : Math.min(5, Math.max(1, Math.ceil(ratio * 5)));
+        const label = String(hour).padStart(2, "0");
+        const title = `${label}:00 — ${value} pesan (${Math.round((value / total) * 100)}% dari periode)` +
+            (failed[hour] ? `, ${failed[hour]} gagal` : "");
+        const isPeak = value === max && value > 0;
+        return `<div class="heat-cell heat-l${level}${isPeak ? " heat-peak" : ""}" title="${escapeHtml(title)}">
+            <span class="heat-hour">${label}</span>
+            <span class="heat-count">${value || "·"}</span>
+        </div>`;
+    }).join("");
+
+    host.innerHTML = `
+        <div class="heat-grid">${cells}</div>
+        <div class="heat-foot">
+            <span class="muted small">Skala</span>
+            <span class="heat-scale">
+                <i class="heat-cell heat-l0"></i><i class="heat-cell heat-l1"></i>
+                <i class="heat-cell heat-l2"></i><i class="heat-cell heat-l3"></i>
+                <i class="heat-cell heat-l4"></i><i class="heat-cell heat-l5"></i>
+            </span>
+            <span class="muted small">sedikit → banyak</span>
+        </div>
+        <p class="muted small heat-note">Jam kerja (07–19): <strong>${workShare}%</strong> pesan ·
+            puncak per jam <strong>${max}</strong> pesan</p>`;
+}
+
+async function loadChatSummary() {
+    const data = await api(`/api/admin/chat/summary?${chatQuery().toString()}`);
+
+    document.getElementById("chat-meta").textContent =
+        `Periode ${data.period_days} hari · dibuat ${data.generated_at} WIB · ` +
+        `tingkat pertanyaan berulang ${data.kpi.repeat_rate}%`;
+
+    document.getElementById("chat-kpi").innerHTML = CHAT_KPI_LABELS.map(([key, label]) => `
+        <article class="card">
+            <div class="label">${escapeHtml(label)}</div>
+            <div class="value">${escapeHtml(data.kpi[key] ?? 0)}</div>
+        </article>
+    `).join("");
+
+    trendChart("chat-daily-chart", "chat-daily-legend", data.daily);
+    hourlyHeatmap("chat-hourly-chart", data.hourly, data.hourly_failed);
+
+    const stats = data.daily_stats || {};
+    const statsHost = document.getElementById("chat-daily-stats");
+    if (statsHost) {
+        statsHost.textContent = stats.days
+            ? `Rata-rata ${stats.avg}/hari · puncak ${stats.peak_count} pada ${stats.peak}`
+            : "";
+    }
+    const hourNote = document.getElementById("chat-hourly-note");
+    if (hourNote) {
+        hourNote.textContent = "Intensitas pesan per jam, gelap = ramai";
+    }
+
+    document.getElementById("chat-busiest").textContent = data.busiest_hours.length
+        ? `Puncak: ${data.busiest_hours.map(h => `${String(h.hour).padStart(2, "0")}:00 (${h.count})`).join(", ")} WIB`
+        : "Belum ada data.";
+
+    document.getElementById("chat-topics-table").innerHTML = data.topics.map(row => `
+        <tr>
+            <td>${escapeHtml(row.topic)}</td>
+            <td>${row.count}</td>
+            <td>${row.percent}%</td>
+            <td>${row.failed}</td>
+            <td>${row.failed_percent > 0 ? `<span class="badge ${row.failed_percent >= 10 ? "badge-red" : "badge-yellow"}">${row.failed_percent}%</span>` : '<span class="badge badge-green">0%</span>'}</td>
+        </tr>
+    `).join("") || `<tr><td colspan="5" class="muted">Belum ada data.</td></tr>`;
+
+    document.getElementById("chat-weekend").textContent =
+        `Hari kerja: ${data.weekday} pesan · Sabtu-Minggu: ${data.weekend} pesan`;
+
+    document.getElementById("chat-top-questions").innerHTML = data.top_questions.map(item => `
+        <li><span>${escapeHtml(item.question)}</span><strong>${item.count}×</strong></li>
+    `).join("") || `<li class="muted">Belum ada pertanyaan berulang.</li>`;
+
+    const intentSelect = document.getElementById("chat-intent-filter");
+    const current = intentSelect.value;
+    intentSelect.innerHTML = `<option value="">Semua intent</option>` + data.intents
+        .filter(row => row.intent)
+        .map(row => `<option value="${escapeHtml(row.intent)}">${escapeHtml(row.intent)} (${row.count})</option>`)
+        .join("");
+    if (current) intentSelect.value = current;
+}
+
+async function loadChatUnanswered() {
+    const params = chatQuery({days: Math.max(state.chat.days, 30), limit: 40});
+    const rows = await api(`/api/admin/chat/unanswered?${params.toString()}`);
+    document.getElementById("chat-unanswered-table").innerHTML = rows.map(row => `
+        <tr>
+            <td>${escapeHtml(row.question)}</td>
+            <td>${escapeHtml(row.topic)}</td>
+            <td><strong>${row.count}</strong></td>
+            <td>${escapeHtml(row.last_seen)}</td>
+            <td>${Object.entries(row.statuses).map(([status, count]) =>
+                `<span class="badge badge-gray">${escapeHtml(status)} ${count}</span>`).join(" ")}</td>
+        </tr>
+    `).join("") || `<tr><td colspan="5" class="muted">Tidak ada pertanyaan gagal pada periode ini.</td></tr>`;
+}
+
+async function loadChatHistory({cursor = null} = {}) {
+    const filters = chatFilters();
+    const params = chatQuery({limit: 50, ...filters});
+    if (cursor) params.set("cursor", cursor);
+
+    const data = await api(`/api/admin/chat/history?${params.toString()}`);
+    state.chat.history = data.items;
+    state.chat.cursor = data.next_cursor;
+    state.chat.pageStart = cursor;
+
+    document.getElementById("chat-history-table").innerHTML = state.chat.history.map(item => `
+        <tr>
+            <td class="nowrap">${escapeHtml(item.created_at_wib)}</td>
+            <td>${escapeHtml(item.question)}</td>
+            <td>${escapeHtml(item.topic)}</td>
+            <td>${item.intent ? escapeHtml(item.intent) : "-"}</td>
+            <td><span class="badge badge-blue">${escapeHtml(item.retrieval_status || "-")}</span></td>
+            <td>${item.failed
+                ? `<span class="badge badge-red">${escapeHtml(item.response_status || "-")}</span>`
+                : `<span class="badge badge-green">${escapeHtml(item.response_status || "-")}</span>`}</td>
+            <td>${item.source_count}</td>
+            <td class="muted small">${escapeHtml(item.client)}</td>
+        </tr>
+    `).join("") || `<tr><td colspan="8" class="muted">Tidak ada baris yang cocok.</td></tr>`;
+
+    document.getElementById("chat-history-info").textContent =
+        `Halaman ${state.chat.pageStack.length + 1} · ${state.chat.history.length} baris · ` +
+        `${data.total_matched} cocok` + (data.masked ? " · nama disamarkan" : " · nama apa adanya");
+    document.getElementById("chat-prev").disabled = state.chat.pageStack.length === 0;
+    document.getElementById("chat-next").disabled = !data.next_cursor;
+}
+
+async function loadChatView() {
+    state.chat.pageStack = [];
+    try {
+        await Promise.all([loadChatSummary(), loadChatUnanswered()]);
+        await loadChatHistory();
+    } catch (err) {
+        showAlert(err.message, "error");
+    }
+}
+
+function applyChatPeriod() {
+    state.chat.days = Number(document.getElementById("chat-period").value);
+    state.chat.mask = document.getElementById("chat-mask").value === "true";
+    loadChatView();
+}
+
 async function switchView(view) {
     state.currentView = view;
     document.querySelectorAll(".view").forEach(el => el.classList.remove("active"));
@@ -321,6 +603,7 @@ async function refreshCurrentView() {
         if (state.currentView === "categories") await loadCategories();
         if (state.currentView === "sources") await loadSources();
         if (state.currentView === "ingestions") await loadIngestions();
+        if (state.currentView === "chat") await loadChatView();
         if (state.currentView === "add-text" || state.currentView === "upload-pdf") {
             await loadReferenceData();
         }
@@ -335,6 +618,31 @@ document.querySelectorAll(".nav-item").forEach(button => {
 
 document.getElementById("refresh-current").addEventListener("click", refreshCurrentView);
 document.getElementById("document-filter-button").addEventListener("click", loadDocuments);
+
+// --- Riwayat Chat: kontrol ---
+document.getElementById("chat-period").addEventListener("change", applyChatPeriod);
+document.getElementById("chat-mask").addEventListener("change", applyChatPeriod);
+document.getElementById("chat-refresh").addEventListener("click", loadChatView);
+document.getElementById("chat-filter-button").addEventListener("click", () => loadChatView());
+document.getElementById("chat-keyword").addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        loadChatView();
+    }
+});
+document.getElementById("chat-next").addEventListener("click", () => {
+    if (!state.chat.cursor) return;
+    state.chat.pageStack.push(state.chat.pageStart || null);
+    loadChatHistory({cursor: state.chat.cursor});
+});
+document.getElementById("chat-prev").addEventListener("click", () => {
+    const previous = state.chat.pageStack.pop();
+    loadChatHistory({cursor: previous || null});
+});
+document.getElementById("chat-export").addEventListener("click", () => {
+    const params = chatQuery(chatFilters());
+    window.location.href = `/api/admin/chat/export?${params.toString()}`;
+});
 
 document.getElementById("text-form").addEventListener("submit", async event => {
     event.preventDefault();

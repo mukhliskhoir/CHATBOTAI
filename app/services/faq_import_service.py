@@ -120,7 +120,7 @@ def import_faq_workbook(content: bytes, filename: str, title: str) -> dict[str, 
 
     raw_text, chunks, metadata = _to_chunks(parsed["rows"])
     content_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-    embeddings = embedding_service._create_sync([chunk.text for chunk in chunks])
+    embeddings = embedding_service._create_sync([chunk.text for chunk in chunks], max_sleep_s=28.0)
     if len(embeddings) != len(chunks):
         raise FaqImportError("Jumlah embedding tidak sesuai jumlah FAQ.")
 

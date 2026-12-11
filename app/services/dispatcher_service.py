@@ -26,12 +26,116 @@ def _extract_clinic_terms(question: str) -> list[str]:
     return [t for t in tokens if len(t) >= 3 and t not in stop]
 
 
+def _format_rawat_jalan_tarif(question: str, text: str) -> str | None:
+    """Jawaban deterministik untuk pilot dokumen TARIF RAWAT JALAN.
+
+    Angka dipilih hanya bila variasi layanan disebut cukup jelas; ini mencegah
+    seluruh tabel atau tarif variasi lain ikut terkirim sebagai jawaban.
+    """
+    q = question.casefold()
+    if "konsul" in q and "reguler" in q:
+        return "Tarif Konsul Rawat Jalan Reguler:\n- Jasa Pelayanan: Rp66.000\n- Jumlah total: Rp66.000 per kunjungan/pemeriksaan."
+    if "sub spesialis" in q or "subspesialis" in q:
+        if "eksekutif" in q and "sore" in q:
+            return "Untuk rawat jalan eksekutif sore, tarif subspesialis dihitung Rp210.000 + 50% dari jasa pelayanan Rp147.000, sehingga ilustrasinya Rp283.500 per kunjungan."
+        if "reguler" in q:
+            return "Untuk rawat jalan reguler, tarif subspesialis ditambah 50% dari jasa pelayanan. Dari tarif reguler Rp110.000 dan jasa pelayanan Rp66.000, ilustrasinya Rp143.000 per kunjungan."
+        return "Tarif subspesialis ditambah 50% dari jasa pelayanan sesuai ketentuan yang ditetapkan dengan SK Direktur. Sebutkan jenis rawat jalannya agar nominalnya tepat."
+    if "eksekutif" in q and "sore" in q:
+        return "Tarif Pemeriksaan Rawat Jalan Eksekutif Sore:\n- Jasa Sarana: Rp63.000\n- Jasa Pelayanan: Rp147.000\n- Jumlah total: Rp210.000 per kunjungan/pemeriksaan."
+    if "reguler" in q and "sore" in q:
+        return "Tarif Pemeriksaan Rawat Jalan Reguler Sore:\n- Jasa Sarana: Rp64.000\n- Jasa Pelayanan: Rp96.000\n- Jumlah total: Rp160.000 per kunjungan/pemeriksaan."
+    if "eksekutif" in q:
+        return "Tarif Pemeriksaan Rawat Jalan Eksekutif Non-Reguler:\n- Jasa Sarana: Rp64.000\n- Jasa Pelayanan: Rp96.000\n- Jumlah total: Rp160.000 per kunjungan/pemeriksaan."
+    if "reguler" in q:
+        return "Tarif Pemeriksaan Rawat Jalan Reguler:\n- Jasa Sarana: Rp44.000\n- Jasa Pelayanan: Rp66.000\n- Jumlah total: Rp110.000 per kunjungan/pemeriksaan."
+    if "sore" in q:
+        return "Tersedia dua pilihan tarif pemeriksaan rawat jalan sore:\n- Reguler Sore: Rp160.000 per kunjungan/pemeriksaan.\n- Eksekutif Sore: Rp210.000 per kunjungan/pemeriksaan.\nSebutkan layanan yang dimaksud agar DARA dapat memberi rincian yang tepat."
+    if "eksekutif" in q:
+        return "Tarif Pemeriksaan Rawat Jalan Eksekutif:\n- Reguler Eksekutif: Rp160.000 per kunjungan/pemeriksaan.\n- Eksekutif Sore: Rp210.000 per kunjungan/pemeriksaan."
+    return (
+        "Berikut ringkasan tarif pemeriksaan Rawat Jalan RSUD Prof. Dr. Margono Soekarjo:\n\n"
+        "1. Rawat Jalan Reguler: Rp110.000 (Sarana Rp44.000 + Pelayanan Rp66.000)\n"
+        "2. Rawat Jalan Reguler (Sore): Rp160.000 (Sarana Rp64.000 + Pelayanan Rp96.000)\n"
+        "3. Rawat Jalan Eksekutif: Rp160.000 (Sarana Rp64.000 + Pelayanan Rp96.000)\n"
+        "4. Rawat Jalan Eksekutif (Sore): Rp210.000 (Sarana Rp63.000 + Pelayanan Rp147.000)\n\n"
+        "Satuan: per kunjungan/pemeriksaan. Sebutkan jenis layanan yang lebih spesifik (mis. reguler sore atau konsul) jika membutuhkan rincian lebih detail."
+    )
+
+
+
 def _template_for_chunk(chunk: dict[str, Any], question: str) -> str | None:
     """Pilih template dari category_code dan isi chunk."""
     category = (chunk.get("category_code") or "").upper()
     title = (chunk.get("document_title") or "").casefold()
     text = chunk.get("chunk_text") or ""
     q = question.lower()
+
+    if category == "HARGA_TARIF" and "tarif rawat jalan" in title:
+        # Panggilan dispatcher sudah men-dispatch khusus reguler/sore/dll.
+        # Bila masuk kemari tanpa spesifik, kembalikan format ringkas.
+        return _format_rawat_jalan_tarif(question, text)
+
+    if category == "HARGA_TARIF" and "tarif rawat inap" in title:
+        return f"Berikut adalah rincian tarif dan fasilitas Rawat Inap RSUD Prof. Dr. Margono Soekarjo:\n\n{text.strip()}"
+
+    if category == "HARGA_TARIF" and ("tarif gawat darurat" in title or "gawat darurat" in title):
+        return (
+            "Berikut adalah rincian Tarif Pelayanan Instalasi Gawat Darurat (IGD) RSUD Prof. Dr. Margono Soekarjo:\n\n"
+            "1. **Pemeriksaan Dokter Umum**: Rp85.000\n"
+            "   - Jasa Sarana: Rp34.000\n"
+            "   - Jasa Pelayanan: Rp51.000\n\n"
+            "2. **Pemeriksaan Dokter Spesialis (On Site)**: Rp160.000\n"
+            "   - Jasa Sarana: Rp64.000\n"
+            "   - Jasa Pelayanan: Rp96.000\n\n"
+            "3. **Konsultasi Dokter Spesialis**: Rp90.000\n"
+            "   - Jasa Pelayanan: Rp90.000\n\n"
+            "**Catatan:**\n"
+            "- Untuk konsultasi per telepon, jasa sarana dan jasa pelayanan sebesar 30%.\n"
+            "- Sumber: Pergub No. 34 Tahun 2024 Tarif RSUD Prof. Dr. Margono Soekarjo."
+        )
+
+    if category == "HARGA_TARIF" and ("tarif rawat intensif" in title or "intensif" in title or "icu" in title):
+        return (
+            "Berikut adalah rincian Tarif Pelayanan Rawat Intensif RSUD Prof. Dr. Margono Soekarjo:\n\n"
+            "1. **Rawat Intermediate (HCU)**: Rp750.000\n"
+            "   - Jasa Sarana: Rp450.000\n"
+            "   - Jasa Pelayanan: Rp300.000\n\n"
+            "2. **Rawat Intensif (ICU/ICCU/PICU/NICU)**: Rp1.000.000\n"
+            "   - Jasa Sarana: Rp600.000\n"
+            "   - Jasa Pelayanan: Rp400.000\n\n"
+            "3. **Konsultan**: Rp300.000\n"
+            "   - Jasa Pelayanan: Rp300.000\n\n"
+            "**Catatan:**\n"
+            "- Jumlah = Jasa Sarana + Jasa Pelayanan.\n"
+            "- Sumber: Pergub No. 34 Tahun 2024 Tarif RSUD Prof. Dr. Margono Soekarjo."
+        )
+
+    if category == "HARGA_TARIF" and ("tarif tindakan medik" in title or "tindakan medik" in title or "tindakan" in title):
+        return (
+            "Berikut adalah ringkasan Tarif Pelayanan Tindakan Medik RSUD Prof. Dr. Margono Soekarjo:\n\n"
+            "1. **Tindakan Medik Operatif (Anestesi Lokal)**:\n"
+            "   - Sederhana A s.d. D: Rp250.000 s.d. Rp500.000\n"
+            "   - Kecil A s.d. D: Rp550.000 s.d. Rp900.000\n"
+            "   - Sedang A s.d. E: Rp1.000.000 s.d. Rp5.000.000\n\n"
+            "2. **Tindakan Medik Operatif (Anestesi Umum)**:\n"
+            "   - Kecil A s.d. C: Rp1.200.000 s.d. Rp2.000.000\n"
+            "   - Sedang A s.d. B: Rp2.500.000 s.d. Rp3.000.000\n"
+            "   - Besar A s.d. D: Rp3.500.000 s.d. Rp6.500.000\n"
+            "   - Khusus A s.d. K: Rp7.500.000 s.d. Rp30.000.000\n\n"
+            "3. **Tindakan Medik Non Operatif**:\n"
+            "   - Sederhana A s.d. J: Rp50.000 s.d. Rp700.000\n"
+            "   - CRRT: Rp2.500.000\n\n"
+            "4. **Tindakan Invasif**:\n"
+            "   - Invasive Kecil A s.d. C: Rp750.000 s.d. Rp1.500.000\n"
+            "   - Invasive Sedang A s.d. C: Rp3.000.000 s.d. Rp5.000.000\n"
+            "   - Invasive Besar A s.d. C: Rp6.500.000 s.d. Rp8.500.000\n"
+            "   - Invasive Khusus A s.d. E: Rp9.500.000 s.d. Rp15.000.000\n\n"
+            "**Catatan Penting:**\n"
+            "- Tindakan CITO: Biaya ditambah 35% dari jasa pelayanan.\n"
+            "- Operasi lebih dari 1: Operasi pertama 100%, operasi berikutnya sesuai jasa pelayanan.\n"
+            "- Sumber: Pergub No. 34 Tahun 2024 Tarif RSUD Prof. Dr. Margono Soekarjo."
+        )
 
     try:
         metadata = chunk.get("metadata_json") or {}
@@ -47,14 +151,26 @@ def _template_for_chunk(chunk: dict[str, Any], question: str) -> str | None:
         return rt.faq_fallback(text, metadata.get("topic", ""))
 
     if metadata.get("type") == "doctor_schedule":
-        if text:
-            doctor_terms = _extract_clinic_terms(question)
+        _DAYS = {"senin", "selasa", "rabu", "kamis", "jumat", "jum_at", "sabtu", "minggu", "besok", "lusa", "hari"}
+        doctor_terms = [t for t in _extract_clinic_terms(question) if t not in _DAYS]
+        if text and doctor_terms:
+            # Cocokkan per-TOKEN nama dokter (di depan tanda ':'), bukan
+            # substring — "mata" tidak boleh mengenai "PERMATA" (6 Okt 2026).
+            # Kata hari (senin/sabtu/dst) dikeluarkan agar tidak memaksa
+            # cocok di bagian nama: hari dicek longgar di ekor baris.
+            day_terms = [t for t in _extract_clinic_terms(question) if t in _DAYS and t != "hari"]
             lines = [line for line in text.splitlines() if line.strip()]
             header = lines[0] if lines else "Jadwal dokter"
-            matches = [
-                line for line in lines[1:]
-                if all(term in line.casefold() for term in doctor_terms)
-            ]
+            def _line_ok(line: str) -> bool:
+                name_toks = set(re.findall(r"[a-z0-9]+", line.split(":", 1)[0].casefold()))
+                if not set(doctor_terms) <= name_toks:
+                    return False
+                if day_terms:
+                    tail = line.split(":", 1)[1].casefold() if ":" in line else ""
+                    if not any(d in tail for d in day_terms):
+                        return False
+                return True
+            matches = [line for line in lines[1:] if _line_ok(line)]
             if matches:
                 focused = header + "\n" + "\n".join(matches)
                 return rt.jadwal_dokter(focused)
@@ -117,14 +233,18 @@ class DispatcherService:
         "jadwal": "jadwal",
         "praktik": "jadwal",
         "praktek": "jadwal",
-        "rawat jalan": "jadwal",
+        # "rawat jalan": "jadwal",  <-- SUDAH DIHAPUS
         "poli": "jadwal",
         "klinik": "jadwal",
         "besuk": "jam_besuk",
         "jenguk": "jam_besuk",
+        "menjenguk": "jam_besuk",
+        "membesuk": "jam_besuk",
+        "menengok": "jam_besuk",
+        "tilik": "jam_besuk",
         "kunjung": "jam_besuk",
         "kunjungan": "jam_besuk",
-        "rawat inap": "rawat_inap",
+        # "rawat inap": "rawat_inap", <-- DIHAPUS agar sinonim dispatcher tidak memaksa "rawat inap" jadi token internal rawat_inap yang salah
         "igd": "igd",
         "gawat darurat": "igd",
         "emergency": "igd",
@@ -190,6 +310,13 @@ class DispatcherService:
             return {}
 
     def _category_for_question(self, normalized_q: str) -> str | None:
+        # Tarif/biaya/harga layanan selalu mengalahkan kata yang sama-sama
+        # dipakai jalur lain (dokter, rawat inap, IGD, sore). Tanpa guard ini,
+        # "tarif dokter spesialis" salah menjadi jadwal dan "biaya rawat inap"
+        # salah menjadi jam besuk. Pertanyaan metode bayar tidak masuk tarif.
+        if re.search(r"\b(tarif|biaya|harga)\b", normalized_q):
+            return "HARGA_TARIF"
+
         # "naik kelas / kenaikan kelas / iur / VIP" = pertanyaan tarif rute kelas:
         # JANGAN direbut FAQ_RSMS/BPJS, arahkan ke dokumen HARGA_TARIF.
         if re.search(r"\b(naik kelas|kenaikan kelas|iur)\b", normalized_q) or (
@@ -204,7 +331,7 @@ class DispatcherService:
             return "JADWAL_DOKTER"
         if re.search(r"\b(jam_besuk|kunjung|rawat_inap)\b", normalized_q):
             return "JAM_PELAYANAN"
-        if re.search(r"\b(igd|gawat_darurat|emergency)\b", normalized_q):
+        if re.search(r"\b(igd|gawat\s*darurat|emergency)\b", normalized_q):
             return "INFO_RS"
         if re.search(r"\b(bpjs|jaminan_kesehatan|jkn)\b", normalized_q):
             return "BPJS"
@@ -236,13 +363,13 @@ class DispatcherService:
         return True
 
     def _tarif_route_asked(self, question: str) -> bool:
-        """Pertanyaan menyebut rute tujuan spesifik (ke kelas X / ke VIP / ke 1)?"""
-        return bool(re.search(r"\bke\s+(?:kelas\s+)?([ivx]{1,4}|[1-9]|vip|vvip)\b", question.casefold()))
+        """Pertanyaan menyebut rute tujuan spesifik (ke / jadi / pindah kelas X / ke VIP / ke 1)?"""
+        return bool(re.search(r"\b(ke|jadi|pindah\s+ke)\s+(?:kelas\s+)?([ivx]{1,4}|[1-9]|vip|vvip)\b", question.casefold()))
 
     def _match_tarif_routes(self, question: str, rute_chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Semua chunk tarif yang rute-TUJUAN-nya disebut SETELAH kata 'ke'."""
+        """Semua chunk tarif yang rute-TUJUAN-nya disebut SETELAH kata 'ke', 'jadi', atau 'pindah ke'."""
         q = re.sub(r"[^\w\s]", " ", question.casefold())
-        ks = list(re.finditer(r"\bke\b", q))
+        ks = list(re.finditer(r"\b(ke|jadi|pindah\s+ke)\b", q))
         tail = q[ks[-1].end():] if ks else ""
         scored = []
         for c in rute_chunks:
@@ -321,6 +448,78 @@ class DispatcherService:
             chosen_cat = next(iter(buckets))
         candidates = buckets[chosen_cat]
 
+        # Prioritaskan pencocokan grup eksplisit (rawat inap, IGD, dll) sebelum pengecekan rawat jalan umum
+        requested_group = None
+        group_patterns = {
+            "rawat_inap": r"\b(rawat\s*inap|inap|kamar)\b",
+            "igd": r"\b(igd|gawat\s*darurat|emergency)\b",
+            "icu": r"\b(rawat\s*intensif|intensif|icu|iccu|picu|nicu|hcu)\b",
+            "tindakan_medik": r"\b(tindakan\s*medik|medik|tindakan|operasi|invasif)\b",
+            "radiologi": r"\b(radiologi|ct\s*scan|mri|rontgen)\b",
+            "laboratorium": r"\b(laboratorium|lab)\b",
+            "persalinan": r"\b(persalinan|kebidanan)\b",
+        }
+        for group, pattern in group_patterns.items():
+            if re.search(pattern, normalized_q):
+                requested_group = group
+                break
+
+        if requested_group in ("rawat_inap", "igd", "icu", "tindakan_medik"):
+            group_docs = []
+            for c in candidates:
+                t_norm = self._normalize(c.get("document_title") or "")
+                if requested_group == "rawat_inap" and ("rawat inap" in t_norm or "inap" in t_norm):
+                    group_docs.append(c)
+                elif requested_group == "igd" and re.search(group_patterns["igd"], t_norm):
+                    group_docs.append(c)
+                elif requested_group == "icu" and ("intensif" in t_norm or "icu" in t_norm):
+                    group_docs.append(c)
+                elif requested_group == "tindakan_medik" and ("tindakan medik" in t_norm or "medik" in t_norm or "tindakan" in t_norm or "operasi" in t_norm or "invasif" in t_norm):
+                    group_docs.append(c)
+            if group_docs:
+                best = group_docs[0]
+                answer = _template_for_chunk(best, question)
+                if not answer:
+                    answer = rt.generic_answer(best.get("chunk_text") or "")
+                return {
+                    "answer": answer,
+                    "sources": [{"document_title": best.get("document_title"), "source_name": best.get("source_name")}],
+                    "intent": "KNOWLEDGE_BASE",
+                    "retrieval_status": "DISPATCHED",
+                }
+        elif any(k in normalized_q for k in ["naik kelas", "kenaikan kelas", "iur"]):
+            # Jangan intercept kueri kenaikan kelas dengan rawat inap umum atau rawat jalan
+            rute = [c for c in candidates if self._parse_metadata(c.get("metadata_json")).get("type") == "tarif_naik_kelas"]
+            if rute:
+                matches = self._match_tarif_routes(question, rute)
+                if len(matches) == 1:
+                    best = matches[0]
+                    answer = _template_for_chunk(best, question)
+                    if not answer:
+                        answer = rt.generic_answer(best.get("chunk_text") or "")
+                    return {
+                        "answer": answer,
+                        "sources": [{"document_title": best.get("document_title"), "source_name": best.get("source_name")}],
+                        "intent": "KNOWLEDGE_BASE",
+                        "retrieval_status": "DISPATCHED",
+                    }
+                elif matches:
+                    ans = rt.tarif_naik_kelas_list(self._tarif_routes_brief(matches))
+                    return {
+                        "answer": ans,
+                        "sources": [{"document_title": candidates[0].get("document_title"), "source_name": candidates[0].get("source_name")}],
+                        "intent": "KNOWLEDGE_BASE",
+                        "retrieval_status": "DISPATCHED",
+                    }
+                else:
+                    ans = rt.tarif_naik_kelas_list(self._tarif_routes_brief(rute))
+                    return {
+                        "answer": ans,
+                        "sources": [{"document_title": rute[0].get("document_title"), "source_name": rute[0].get("source_name")}],
+                        "intent": "KNOWLEDGE_BASE",
+                        "retrieval_status": "DISPATCHED",
+                    }
+
         best = None
         if chosen_cat == "FAQ_RSMS":
             for chunk in candidates:
@@ -331,20 +530,187 @@ class DispatcherService:
                     break
             if not best:
                 best = candidates[0]
+        elif chosen_cat == "INFO_RS":
+            if any(k in normalized_q for k in ["igd", "gawat darurat", "emergency"]):
+                igd_chunk = next((c for c in candidates if "igd" in self._normalize(c.get("document_title") or "") or "gawat darurat" in self._normalize(c.get("document_title") or "")), None)
+                if igd_chunk:
+                    best = igd_chunk
+            if not best:
+                best = candidates[0]
         elif chosen_cat == "JADWAL_DOKTER":
-            terms = re.findall(r"[a-z0-9]+", normalized_q)
+            terms = _extract_clinic_terms(normalized_q)
             scored = []
             for chunk in candidates:
                 text = (chunk.get("chunk_text") or "").lower()
                 first_line = text.splitlines()[0] if text else ""
-                score = sum(4 if t in first_line else 1 for t in terms if t in text)
+                # Token utuh: "mata" tidak boleh mencocokkan "permata".
+                hdr_toks = set(re.findall(r"[a-z0-9]+", first_line))
+                txt_toks = set(re.findall(r"[a-z0-9]+", text))
+                score = sum(4 if t in hdr_toks else 1 if t in txt_toks else 0 for t in terms)
+                if terms and score == 0:
+                    continue
                 scored.append((score, chunk))
-            scored.sort(key=lambda x: x[0], reverse=True)
-            best = scored[0][1] if scored and scored[0][0] > 0 else candidates[0]
+            if not scored:
+                if terms:
+                    # Spesialisasi ditanya tapi tidak ada di KB (mis. mata/paru,
+                    # 6 Okt) -> arahkan ke dokumen "Informasi Jadwal Dokter"
+                    # (link resmi) bila ada; kalau tidak, jangan jawab karangan.
+                    link = [c for c in candidates
+                            if (self._parse_metadata(c.get("metadata_json")).get("type") or "") != "doctor_schedule"]
+                    if not link:
+                        return None
+                    best = link[0]
+                else:
+                    best = candidates[0]
+            else:
+                scored.sort(key=lambda x: x[0], reverse=True)
+                best = scored[0][1]
         elif chosen_cat == "HARGA_TARIF":
-            rute = [c for c in candidates
+            q_clean = normalized_q
+            unloaded_terms = ["rawat inap", "igd", "gawat darurat", "emergency", "radiologi", "laboratorium", "lab", "persalinan", "kebidanan"]
+            if any(term in q_clean for term in unloaded_terms):
+                matched_group = False
+                for chunk in candidates:
+                    title_norm = self._normalize(chunk.get("document_title") or "")
+                    if any(term in q_clean and term in title_norm for term in unloaded_terms):
+                        matched_group = True
+                        break
+                if not matched_group:
+                    # Cek apakah dokumen dengan judul exact/partial ada di DB tapi terfilter
+                    all_db_chunks = _fetch_chunks_by_category("HARGA_TARIF", None)
+                    for chunk in all_db_chunks:
+                        title_norm = self._normalize(chunk.get("document_title") or "")
+                        if any(term in q_clean and term in title_norm for term in unloaded_terms):
+                            matched_group = True
+                            break
+                if not matched_group:
+                    return {
+                        "answer": "Maaf, tarif untuk layanan tersebut belum tersedia di basis informasi DARA. Silakan hubungi petugas rumah sakit untuk konfirmasi.",
+                        "sources": [], "intent": "KNOWLEDGE_BASE", "retrieval_status": "TARIF_NOT_AVAILABLE",
+                    }
+
+            # Kelompok yang disebut eksplisit (IGD, Rawat Inap, ICU, dll.) dicek DI AWAL
+            # sebelum pengecekan fallback Rawat Jalan umum.
+            requested_group = None
+            group_patterns = {
+                "rawat_inap": r"\b(rawat\s*inap|kamar)\b",
+                "igd": r"\b(igd|gawat\s*darurat|emergency)\b",
+                "icu": r"\b(rawat\s*intensif|intensif|icu|iccu|picu|nicu|hcu)\b",
+                "tindakan_medik": r"\b(tindakan\s*medik|medik|tindakan|operasi|invasif)\b",
+                "radiologi": r"\b(radiologi|ct\s*scan|mri|rontgen)\b",
+                "laboratorium": r"\b(laboratorium|lab)\b",
+                "persalinan": r"\b(persalinan|kebidanan)\b",
+            }
+            for group, pattern in group_patterns.items():
+                if re.search(pattern, normalized_q):
+                    requested_group = group
+                    break
+
+            if requested_group:
+                group_docs = []
+                for chunk in candidates:
+                    title_normalized = self._normalize(chunk.get("document_title") or "")
+                    if requested_group == "rawat_inap":
+                        if "rawat inap" in title_normalized or "inap" in title_normalized:
+                            group_docs.append(chunk)
+                    else:
+                        if re.search(group_patterns[requested_group], title_normalized):
+                            group_docs.append(chunk)
+                if not group_docs:
+                    return {
+                        "answer": "Maaf, tarif untuk layanan tersebut belum tersedia di basis informasi DARA. Silakan hubungi petugas rumah sakit untuk konfirmasi.",
+                        "sources": [], "intent": "KNOWLEDGE_BASE", "retrieval_status": "TARIF_NOT_AVAILABLE",
+                    }
+                candidates = group_docs
+            else:
+                # Jika pertanyaan umum tentang rawat jalan tanpa menyebut spesifik layanan
+                # (mis. "tarif rawat jalan?"), kembalikan template ringkas rapi tanpa lewat LLM/RAG.
+                if "rawat jalan" in normalized_q and not any(k in normalized_q for k in ["reguler", "sore", "eksekutif", "konsul", "subspesialis", "sub spesialis", "inap"]) and "rawat inap" not in normalized_q:
+                    rj_chunk = next((c for c in candidates if "tarif rawat jalan" in (c.get("document_title") or "").casefold()), candidates[0] if candidates else None)
+                    if rj_chunk:
+                        summary_ans = (
+                            "Berikut ringkasan tarif pemeriksaan Rawat Jalan RSUD Prof. Dr. Margono Soekarjo:\n\n"
+                            "1. Rawat Jalan Reguler: Rp110.000 (Sarana Rp44.000 + Pelayanan Rp66.000)\n"
+                            "2. Rawat Jalan Reguler (Sore): Rp160.000 (Sarana Rp64.000 + Pelayanan Rp96.000)\n"
+                            "3. Rawat Jalan Eksekutif: Rp160.000 (Sarana Rp64.000 + Pelayanan Rp96.000)\n"
+                            "4. Rawat Jalan Eksekutif (Sore): Rp210.000 (Sarana Rp63.000 + Pelayanan Rp147.000)\n\n"
+                            "Satuan: per kunjungan/pemeriksaan. Sebutkan jenis layanan yang lebih spesifik (mis. reguler sore atau konsul) jika membutuhkan rincian lebih detail."
+                        )
+                        return {
+                            "answer": summary_ans,
+                            "sources": [{"document_title": rj_chunk.get("document_title"), "source_name": rj_chunk.get("source_name")}],
+                            "intent": "KNOWLEDGE_BASE",
+                            "retrieval_status": "DISPATCHED",
+                        }
+                else:
+                    # Coba cari dokumen tarif rawat jalan walau query tidak mengandung kata persis "rawat jalan"
+                    # tetapi masuk kategori HARGA_TARIF dengan istilah umum
+                    rj_chunk = next((c for c in candidates if "tarif rawat jalan" in (c.get("document_title") or "").casefold()), None)
+                    if rj_chunk and not any(k in normalized_q for k in ["reguler", "sore", "eksekutif", "konsul", "subspesialis", "sub spesialis", "inap"]) and "rawat inap" not in normalized_q:
+                        summary_ans = (
+                            "Berikut ringkasan tarif pemeriksaan Rawat Jalan RSUD Prof. Dr. Margono Soekarjo:\n\n"
+                            "1. Rawat Jalan Reguler: Rp110.000 (Sarana Rp44.000 + Pelayanan Rp66.000)\n"
+                            "2. Rawat Jalan Reguler (Sore): Rp160.000 (Sarana Rp64.000 + Pelayanan Rp96.000)\n"
+                            "3. Rawat Jalan Eksekutif: Rp160.000 (Sarana Rp64.000 + Pelayanan Rp96.000)\n"
+                            "4. Rawat Jalan Eksekutif (Sore): Rp210.000 (Sarana Rp63.000 + Pelayanan Rp147.000)\n\n"
+                            "Satuan: per kunjungan/pemeriksaan. Sebutkan jenis layanan yang lebih spesifik (mis. reguler sore atau konsul) jika membutuhkan rincian lebih detail."
+                        )
+                        return {
+                            "answer": summary_ans,
+                            "sources": [{"document_title": rj_chunk.get("document_title"), "source_name": rj_chunk.get("source_name")}],
+                            "intent": "KNOWLEDGE_BASE",
+                            "retrieval_status": "DISPATCHED",
+                        }
+
+                # Kelompok yang disebut eksplisit wajib cocok pada judul dokumen.
+                # "rawat inap" tidak boleh mengembalikan TARIF RAWAT JALAN dan
+                # kelompok yang belum diunggah (IGD/ICU) tidak boleh memakai tarif lain.
+                if any(term in normalized_q for term in ["rawat inap", "igd", "gawat darurat", "emergency", "icu", "iccu", "picu", "nicu", "hcu", "radiologi", "laboratorium", "lab", "operasi", "persalinan", "kebidanan"]):
+                    return {
+                        "answer": "Maaf, tarif untuk layanan tersebut belum tersedia di basis informasi DARA. Silakan hubungi petugas rumah sakit untuk konfirmasi.",
+                        "sources": [], "intent": "KNOWLEDGE_BASE", "retrieval_status": "TARIF_NOT_AVAILABLE",
+                    }
+                candidates = [c for c in candidates if (self._parse_metadata(c.get("metadata_json")).get("type") != "tarif_naik_kelas")]
+                if not candidates or not any("rawat jalan" in (c.get("document_title") or "").casefold() for c in candidates):
+                    return {
+                        "answer": "Maaf, tarif untuk layanan tersebut belum tersedia di basis informasi DARA. Silakan hubungi petugas rumah sakit untuk konfirmasi.",
+                        "sources": [], "intent": "KNOWLEDGE_BASE", "retrieval_status": "TARIF_NOT_AVAILABLE",
+                    }
+
+            # Dokumen tarif layanan umum dipilih berdasar kecocokan token pada
+            # judul+isi; jangan selalu mengambil chunk pertama (kenaikan kelas)
+            # untuk pertanyaan seperti "biaya rawat jalan sore".
+            q_tokens = set(re.findall(r"[a-z0-9]+", normalized_q))
+            tariff_terms = q_tokens - {"tarif", "biaya", "harga", "berapa", "rp", "rsms", "rsud", "margono", "soekarjo"}
+            scored_docs = []
+            rute: list[dict[str, Any]] = []
+            for chunk in candidates:
+                meta = self._parse_metadata(chunk.get("metadata_json"))
+                if meta.get("type") == "tarif_naik_kelas":
+                    continue
+                title_tokens = set(re.findall(r"[a-z0-9]+", (chunk.get("document_title") or "").casefold()))
+                text_tokens = set(re.findall(r"[a-z0-9]+", (chunk.get("chunk_text") or "").casefold()))
+                score = sum(4 if term in title_tokens else 1 for term in tariff_terms if term in text_tokens)
+                if score:
+                    scored_docs.append((score, chunk))
+
+            if scored_docs:
+                scored_docs.sort(key=lambda item: item[0], reverse=True)
+                best = scored_docs[0][1]
+            elif requested_group and candidates:
+                best = candidates[0]
+            else:
+                if any(term in normalized_q for term in ["rawat inap", "igd", "gawat darurat", "emergency", "icu", "iccu", "picu", "nicu", "hcu", "radiologi", "laboratorium", "lab", "operasi", "persalinan", "kebidanan"]):
+                    return {
+                        "answer": "Maaf, tarif untuk layanan tersebut belum tersedia di basis informasi DARA. Silakan hubungi petugas rumah sakit untuk konfirmasi.",
+                        "sources": [], "intent": "KNOWLEDGE_BASE", "retrieval_status": "TARIF_NOT_AVAILABLE",
+                    }
+                service_terms = tariff_terms - {"kelas", "i", "ii", "iii", "vip", "vvip", "naik", "kenaikan", "iur"}
+                if service_terms:
+                    return None
+                rute = [c for c in candidates
                     if (self._parse_metadata(c.get("metadata_json")).get("type") == "tarif_naik_kelas")]
-            if rute:
+            if rute and not scored_docs:
                 matches = self._match_tarif_routes(question, rute)
                 if len(matches) == 1:
                     best = matches[0]
@@ -365,7 +731,7 @@ class DispatcherService:
                 else:
                     return None  # tujuan disebut tapi tak dikenal -> biarkan RAG/LLM
                 best = matches[0] if matches else rute[0]
-            else:
+            elif not scored_docs:
                 best = candidates[0]
         else:
             best = candidates[0]
@@ -415,7 +781,7 @@ class DispatcherService:
         categories_to_try = categories_to_try[:3]
         # Kategori yang paling sesuai pertanyaan di-fetch DULUAN: jangan sampai
         # kuota max_chunks habis dipakai kategori lain sebelum hint utama terbaca.
-        categories_to_try.sort(key=lambda c: c != category_hint)
+        categories_to_try.sort(key=lambda c: (c != category_hint, c != "HARGA_TARIF"))
 
         chunks: list[dict[str, Any]] = []
         for cat in categories_to_try:
@@ -433,7 +799,7 @@ class DispatcherService:
         if category == "FAQ_RSMS":
             return bool(re.search(r"\b(tarif|biaya|harga|pembayaran|bayar|cash|qris|debit|kartu)\b", normalized_q))
         if category == "HARGA_TARIF":
-            return bool(re.search(r"\b(naik kelas|kenaikan kelas|iur)\b", normalized_q))
+            return bool(re.search(r"\b(tarif|biaya|harga|naik kelas|kenaikan kelas|iur)\b", normalized_q))
         if category == "JADWAL_DOKTER":
             return bool(re.search(r"\b(jadwal|dokter|dr|drg|spesialis|klinik|poli)\b", normalized_q))
         if category == "JAM_PELAYANAN":
@@ -441,7 +807,7 @@ class DispatcherService:
         if category == "BPJS":
             return bool(re.search(r"\b(bpjs|jaminan_kesehatan|jkn)\b", normalized_q))
         if category == "INFO_RS":
-            return bool(re.search(r"\b(lokasi|kontak|alamat|telepon|nomor|parkir|igd|gawat_darurat|emergency)\b", normalized_q))
+            return bool(re.search(r"\b(lokasi|kontak|alamat|telepon|nomor|parkir|igd|gawat\s*darurat|emergency)\b", normalized_q))
         if category == "PENDAFTARAN_ONLINE":
             return bool(re.search(r"\b(daftar|online|aplikasi|app|website|situs|akun|password|lupa password)\b", normalized_q))
         return False

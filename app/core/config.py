@@ -24,10 +24,13 @@ class Settings(BaseSettings):
     # AI Gateway / Router / Chat
     router_base_url: str
     router_api_key: str
-    router_model: str = "SmartDev"
+    router_model: str = "COMBOCODE"
     router_fallback_model: str = ""
     # Jalur rewrite query pakai combo cepat sendiri; kosong = ikut router_model.
     rewrite_model: str = ""
+    # "minimal" menonaktifkan reasoning panjang pada model hybrid (COMBO-REWRITE)
+    # agar max_tokens habis untuk konten, bukan thinking (audit 30 Sep/7 Okt).
+    rewrite_reasoning_effort: str = ""
 
     # Embedding
     embedding_provider: str = "openai"
@@ -45,7 +48,7 @@ class Settings(BaseSettings):
     rag_top_k: int = 3
     rag_max_cosine_distance: float = 0.30
 
-    # SmartDev Chat
+    # OmniRoute Chat
     chat_temperature: float = 0.2
     chat_max_tokens: int = 200
 

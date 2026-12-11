@@ -16,7 +16,7 @@ function WLog([string]$m) { Add-Content -Path $wdlog -Value ("{0} {1}" -f (Get-D
 # probe
 $ok = $false
 try {
-    $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8002/health' -TimeoutSec 5 -UseBasicParsing
+    $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8002/health' -TimeoutSec 30 -UseBasicParsing
     if ($r.StatusCode -eq 200) { $ok = $true }
 } catch { $ok = $false }
 
@@ -43,6 +43,7 @@ if ($st.fails -lt 3) {
 $recent = @($st.restarts | Where-Object { ([datetime]$_ -gt (Get-Date).AddMinutes(-15)) })
 if ($recent.Count -ge 3) {
     WLog '*** ALERT: 3+ restart dalam 15 menit — berhenti mencoba. Ini indikasi bug kode/config, cek uvicorn_8002.err dan panggil admin. ***'
+    $st.fails = 0
     $st | ConvertTo-Json -Compress | Set-Content $stfile -Encoding UTF8
     exit 0
 }
@@ -51,7 +52,8 @@ WLog 'restart: mematikan hanya proses yang listen di port 8002'
 $conns = Get-NetTCPConnection -LocalPort 8002 -State Listen
 foreach ($c in $conns) {
     $procId = [int]$c.OwningProcess
-    $pn = (Get-Process -Id $procId).ProcessName
+    $pn = (Get-Process -Id $procId -EA SilentlyContinue).ProcessName
+    if (-not $pn) { $pn = 'unknown' }
     if ($procId -ne 0 -and $pn -match 'python') {
         Stop-Process -Id $procId -Force
         WLog ("  kill PID {0} ({1})" -f $procId, $pn)
@@ -61,13 +63,16 @@ foreach ($c in $conns) {
 }
 Start-Sleep -Seconds 2
 
+# catat restart SEBELUM verifikasi, agar ALERT tetap jalan walau start gagal
+$st.restarts = @(@($st.restarts | Where-Object { ([datetime]$_ -gt (Get-Date).AddMinutes(-15)) }) + (Get-Date))
+
 # start ulang via starter yang sama
 & (Join-Path $root 'ops\start-dara.ps1')
 
-# verifikasi 15 detik
+# verifikasi 30 detik (sesuai timeout probe)
 Start-Sleep -Seconds 15
 try {
-    $r2 = Invoke-WebRequest -Uri 'http://127.0.0.1:8002/health' -TimeoutSec 5 -UseBasicParsing
+    $r2 = Invoke-WebRequest -Uri 'http://127.0.0.1:8002/health' -TimeoutSec 30 -UseBasicParsing
     if ($r2.StatusCode -eq 200) { WLog 'restart SUKSES — /health 200' } else { WLog ("restart: /health balas {0}" -f $r2.StatusCode) }
 } catch { WLog 'restart: masih GAGAL setelah start ulang — tunggu siklus berikutnya' }
 

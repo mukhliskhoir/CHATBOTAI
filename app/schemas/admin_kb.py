@@ -36,7 +36,7 @@ class RetrievalSearchRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(
-        min_length=3,
+        min_length=1,
         max_length=2000,
         description="Pertanyaan pengguna untuk chatbot RSMS.",
     )

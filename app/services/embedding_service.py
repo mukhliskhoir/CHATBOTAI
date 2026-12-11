@@ -1,5 +1,7 @@
 import asyncio
 import json
+import logging
+import re
 import threading
 import time
 from functools import lru_cache
@@ -9,6 +11,8 @@ import httpx2 as httpx
 from openai import OpenAI
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class EmbeddingService:
@@ -56,41 +60,94 @@ class EmbeddingService:
                 max_retries=0,
             )
 
-    def _create_sync(self, texts: list[str]) -> list[list[float]]:
+    def _create_sync(self, texts: list[str], max_sleep_s: float = 6.0) -> list[list[float]]:
+        """max_sleep_s: budget jeda retry. Jalur request user pakai nilai kecil
+        (default 6 dtk) agar tetap muat dalam TIMEOUT_TOTAL_S; jalur ingest
+        memakai ~28 dtk untuk melewati jendela 429 gateway."""
         if not texts:
             return []
 
         if self.provider == "hf":
             return self._create_sync_hf(texts)
 
-        response = self._client.embeddings.create(
-            model=settings.embedding_model,
-            input=texts,
-            dimensions=settings.embedding_dim,
-        )
+        last_exc: Exception | None = None
+        _slept_429 = False
+        for attempt in range(1, 4):
+            try:
+                response = self._client.embeddings.create(
+                    model=settings.embedding_model,
+                    input=texts,
+                    dimensions=settings.embedding_dim,
+                )
+                ordered = sorted(response.data, key=lambda item: item.index)
+                embeddings: list[list[float]] = []
 
-        ordered = sorted(response.data, key=lambda item: item.index)
-        embeddings: list[list[float]] = []
+                for item in ordered:
+                    embedding = [float(value) for value in item.embedding]
 
-        for item in ordered:
-            embedding = [float(value) for value in item.embedding]
+                    # Auto-truncate atau padding agar kompatibel dengan DB vector 1536
+                    target_dim = settings.embedding_dim
+                    if len(embedding) > target_dim:
+                        embedding = embedding[:target_dim]
+                    elif len(embedding) < target_dim:
+                        embedding = embedding + [0.0] * (target_dim - len(embedding))
 
-            # Auto-truncate atau padding agar kompatibel dengan DB vector 1536
-            target_dim = settings.embedding_dim
-            if len(embedding) > target_dim:
-                embedding = embedding[:target_dim]
-            elif len(embedding) < target_dim:
-                embedding = embedding + [0.0] * (target_dim - len(embedding))
+                    embeddings.append(embedding)
 
-            embeddings.append(embedding)
+                if len(embeddings) != len(texts):
+                    raise RuntimeError(
+                        "Jumlah embedding tidak sesuai dengan jumlah input chunk. "
+                        f"Input={len(texts)}, output={len(embeddings)}."
+                    )
 
-        if len(embeddings) != len(texts):
-            raise RuntimeError(
-                "Jumlah embedding tidak sesuai dengan jumlah input chunk. "
-                f"Input={len(texts)}, output={len(embeddings)}."
-            )
+                return embeddings
+            except Exception as exc:
+                last_exc = exc
+                err_txt = str(exc).lower()
+                retryable = any(
+                    marker in err_txt
+                    for marker in [
+                        "timeout",
+                        "timed out",
+                        "apierror",
+                        "internal server error",
+                        "502",
+                        "503",
+                        "504",
+                        "fetch failed",
+                    ]
+                )
+                # 429 "reset after Ns" (gateway OmniRoute, audit 23 Sep/7 Okt):
+                # layak dicoba lagi setelah jeda sepanjang sisa reset — SATU kali
+                # saja per panggilan agar tetap muat dalam budget TIMEOUT_TOTAL_S.
+                rate_limited = "429" in err_txt or "rate limit" in err_txt
+                if rate_limited and not _slept_429:
+                    _slept_429 = True
+                    _m = re.search(r"reset after (\d+)s", err_txt)
+                    want = float(_m.group(1)) + 2.0 if _m else 25.0
+                    wait_s = min(max_sleep_s, want)
+                    if want > max_sleep_s:
+                        # jendela reset gateway melebihi budget request user —
+                        # jeda penuh cuma buang waktu; gagal cepat, biarkan
+                        # keyword-fallback/LLM menjawab.
+                        logger.warning(
+                            "Embedding 429 reset %.0fs > budget %.0fs — gagal cepat", want, max_sleep_s)
+                        break
+                elif retryable and not rate_limited:
+                    wait_s = 1.5 * attempt
+                else:
+                    break
+                if attempt == 3:
+                    break
+                logger.warning(
+                    "Embedding attempt %d/3 gagal (%s) — jeda %.0fs sebelum retry",
+                    attempt, err_txt[:80], wait_s,
+                )
+                time.sleep(wait_s)
 
-        return embeddings
+        raise RuntimeError(
+            f"Embedding gagal setelah percobaan berulang: {last_exc}"
+        ) from last_exc
 
     def _create_sync_hf(self, texts: list[str]) -> list[list[float]]:
         import httpx2 as sync_httpx

@@ -22,15 +22,57 @@ Saya dapat membantu informasi tentang:
 Agar percakapan lebih nyaman, boleh saya tahu nama panggilan Anda? Anda juga bisa langsung menuliskan pertanyaan jika ingin melewati bagian ini.`;
 
 const SKIP_NAME_PATTERN = /^(lewati|skip|langsung(?: saja)?|tidak perlu|ga perlu|gak perlu|nggak perlu|tanpa nama)$/i;
+const EXPLICIT_NAME_PATTERN = /^(?:perkenalkan[, ]*)?(?:nama saya|namaku|panggil saya|saya)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})[.!]?$/iu;
+const NOT_NAMES = new Set([
+    "ya","iya","tidak","nggak","gak","test","tes","halo","hai","hi","oke","ok",
+    "makasih","terima kasih","apa","apaan","help","bantuan","menu","pagi","siang",
+    "sore","malam","permisi","maaf","mohon","info","informasi","boleh","bisa",
+    "cara","syarat","lokasi","alamat","kontak","nomor","jagak","ya","tidak"
+]);
+// Keselamatan (6 Okt 2026): kata gejala/darurat bukan nama. Sinkron dengan
+// SYMPTOM_PATTERN di app/services/guardrail_service.py.
+const SYMPTOM_RE = /\b(nyeri|sakit|sesak|demam|pusing|mual|muntah|lemas|lelah|pingsan|kejang|berdarah|pendarahan|perdarahan|darah|stroke|darurat|gawat|bunuh|keracunan|overdosis|kecelakaan|sulit\s+bernapas|tidak\s+sadar)\b/iu;
+function looksLikeSymptom(value) {
+    return SYMPTOM_RE.test(String(value || ""));
+}
 const QUESTION_WORDS = new Set([
     "apa", "apakah", "bagaimana", "berapa", "dimana", "mana", "kapan", "siapa",
     "jam", "jadwal", "dokter", "klinik", "poli", "poliklinik", "igd", "bpjs",
     "tarif", "biaya", "parkir", "lokasi", "alamat", "daftar", "pendaftaran",
     "rawat", "kunjung", "besuk", "layanan", "pelayanan", "pengaduan", "nomor",
     "kontak", "buka", "tutup", "boleh", "bisa", "cara", "syarat", "pasien",
-    "halo", "hai", "hi", "pagi", "siang", "sore", "malam", "permisi", "terima", "kasih"
+    "halo", "hai", "hi", "pagi", "siang", "sore", "malam", "permisi", "terima", "kasih",
+    // spesialisasi & topik layanan — jangan pernah dianggap nama (6 Okt 2026)
+    "spesialis", "praktik", "praktek", "antrean", "antrian", "telinga", "jawdal", "jadal", "jadwl", "hari", "unit", "geriatri",
+    "paviliun", "abiyasa", "eksekutif", "mata", "jantung", "paru", "saraf",
+    "bedah", "orthopedi", "ortopedi", "urologi", "tht", "kulit", "kelamin",
+    "jiwa", "kandungan", "kebidanan", "anak", "gizi", "gigi", "mulut",
+    "onkologi", "hematologi", "gastro", "hepatologi", "digestive", "endokrin",
+    "diabetes", "ginjal", "hipertensi", "dialisis", "hemodialisis", "infertil",
+    "fetomaternal", "konservasi", "ortodonti", "prostodonsia", "periodonsia",
+    "kardiologi", "btkv", "toraks", "vaskular", "okupasi", "radiologi",
+    "patologi", "anestesi", "forensik", "andrologi", "rekam", "medis", "kamar",
+    "rujuk", "rujukan", "obat", "laboratorium", "lab", "kontrol", "periksa"
 ]);
 const NAME_SKIPPED = "__skipped__";
+// Topik yang tak mungkin nama orang — filter jalur eksplisit "nama saya X"
+// (mirror STRONG_TOPIC_WORDS di guardrail_service.py).
+const STRONG_TOPICS = new Set([
+    "jadwal","dokter","drg","spesialis","praktik","praktek","klinik","poli",
+    "poliklinik","igd","bpjs","rawat","besuk","kunjungan","parkir","biaya",
+    "tarif","harga","antrean","antrian","pendaftaran","daftar","rujuk",
+    "rujukan","rekam","medis","laboratorium","jam","layanan","pelayanan",
+    "hemodialisis","dialisis","fetomaternal","orthopedi","ortopedi","urologi",
+    "kardiologi","hematologi","onkologi","endokrin","konservasi","gastro",
+    "hepatologi","radiologi","patologi","anestesi","forensik","okupasi"
+]);
+
+function isNotName(value) {
+    const t = value.trim().toLowerCase();
+    if (NOT_NAMES.has(t)) return true;
+    if (t.length <= 3 && !/\s/.test(t)) return true;
+    return false;
+}
 
 // Halaman selalu dimulai dari greeting yang meminta nama opsional. Bersihkan
 // state lama (termasuk __skipped__) agar refresh tidak membuat UI dan state
@@ -54,8 +96,33 @@ function parseOptionalName(message) {
         return null;
     }
 
-    const explicit = message.match(/^(?:nama saya|panggil saya|saya)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})[.!]?$/iu);
-    const candidate = (explicit ? explicit[1] : message).trim().replace(/[.!]+$/, "");
+    // Safety guard: a message containing symptom or emergency words must
+    // never be treated as a nickname (it should reach the backend router).
+    if (looksLikeSymptom(message)) {
+        return null;
+    }
+
+    const explicit = message.match(EXPLICIT_NAME_PATTERN);
+    if (explicit) {
+        const candidate = explicit[1].trim().replace(/[.!]+$/, "");
+        const cwords = candidate.toLocaleLowerCase("id-ID").split(/\s+/);
+        if (cwords.some((w) => STRONG_TOPICS.has(w))) {
+            return null; // "nama saya jadwal dokter" dsb -> pertanyaan, bukan nama
+        }
+        const words = candidate.toLocaleLowerCase("id-ID").split(/\s+/);
+        if (
+            candidate.length >= 2 && candidate.length <= 40 && words.length <= 3 &&
+            /^[\p{L}][\p{L}'’ -]*$/u.test(candidate)
+        ) {
+            return { name: titleCaseName(candidate), explicit: true };
+        }
+    }
+
+    if (isNotName(message)) {
+        return null;
+    }
+
+    const candidate = message.trim().replace(/[.!]+$/, "");
     const words = candidate.toLocaleLowerCase("id-ID").split(/\s+/);
 
     if (
@@ -67,7 +134,7 @@ function parseOptionalName(message) {
         return null;
     }
 
-    return { name: titleCaseName(candidate), explicit: Boolean(explicit) };
+    return { name: titleCaseName(candidate), explicit: false };
 }
 
 function extractOptionalName(message) {
@@ -241,12 +308,15 @@ function appendTypingMessage() {
     return article;
 }
 
+let awaitingName = true;
+
 function resetConversation() {
     sessionStorage.removeItem(NAME_STORAGE_KEY);
     messages.innerHTML = "";
     appendMessage("assistant", GREETING);
     input.value = "";
     input.focus();
+    awaitingName = true;
 }
 
 form.addEventListener("submit", async (event) => {
@@ -258,9 +328,12 @@ form.addEventListener("submit", async (event) => {
         return;
     }
 
-    if (handleOptionalName(message)) {
+    if (awaitingName && handleOptionalName(message)) {
+        awaitingName = false;
         return;
     }
+
+    awaitingName = false;
 
     // Pesan pertama bukan nama berarti pengguna memilih langsung bertanya.
     // Tandai lokal agar pesan singkat selanjutnya tidak salah dianggap nama.

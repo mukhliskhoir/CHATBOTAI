@@ -1,6 +1,7 @@
 from pathlib import Path
-from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Form, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -9,6 +10,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.core.config import settings
 from app.repositories.database import get_connection
 from app.routers.admin_kb import router as admin_kb_router
+from app.routers.admin_chat import router as admin_chat_router
 from app.routers.chat import router as chat_router
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -66,7 +68,17 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 # Include Routers
 app.include_router(admin_kb_router)
+app.include_router(admin_chat_router)
 app.include_router(chat_router)
+
+@app.get("/", response_class=HTMLResponse)
+def root_page(request: Request):
+    """Root langsung menampilkan halaman chatbot."""
+    return templates.TemplateResponse(
+        request,
+        "chat.html",
+        {},
+    )
 
 @app.get("/health")
 def health_check():
@@ -157,14 +169,10 @@ def admin_portal(request: Request):
         },
     )
 
-@app.get("/chat", response_class=HTMLResponse)
-def chat_page(request: Request):
-    """Halaman chat untuk publik."""
-    return templates.TemplateResponse(
-        request,
-        "chat.html",
-        {},
-    )
+@app.get("/chat", response_class=RedirectResponse)
+def chat_root(request: Request):
+    """Alias konsisten /chat -> /chatbot/."""
+    return RedirectResponse(url="/chatbot/", status_code=307)
 
 @app.get("/chatbot", response_class=RedirectResponse)
 def chatbot_root(request: Request):
@@ -179,3 +187,15 @@ def chatbot_page(request: Request):
         "chat.html",
         {},
     )
+
+
+app.add_exception_handler(RequestValidationError, lambda request, exc: JSONResponse(
+    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    content={
+        "answer": "Pesan terdeteksi tidak valid. Silakan tulis pertanyaan lebih jelas.",
+        "sources": [],
+        "intent": "INVALID_INPUT",
+        "retrieval_status": "VALIDATION_ERROR",
+        "retrieved_chunks": 0,
+    },
+))
